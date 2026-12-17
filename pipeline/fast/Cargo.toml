@@ -1,0 +1,23 @@
+[package]
+name = "strata-fast"
+version = "0.1.0"
+edition = "2021"
+description = "Hot paths of the Strata PC pipeline (LiDAR fusion, ...) called from the Python stages"
+license = "MIT"
+
+[lib]
+name = "strata_fast"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "strata-fast"
+path = "src/main.rs"
+
+[dependencies]
+rayon = "1"
+zune-jpeg = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

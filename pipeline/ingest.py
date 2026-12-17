@@ -626,7 +626,61 @@ def align_unposed(r, views, dataset):
 
 # ----------------------------------------------------------------------------- LiDAR fusion + COLMAP writer
 
+FAST_BIN = os.environ.get("STRATA_FAST") or str(Path(__file__).resolve().parent / "fast/target/release/strata-fast")
+
+
 def lidar_points(views, poses, cams, dataset, voxel, max_depth):
+    """Coloured LiDAR points fused in a voxel grid. Uses the Rust strata-fast binary when built
+    (pipeline/fast: `cargo build --release`), else the numpy path below (same maths, much more memory)."""
+    if os.path.exists(FAST_BIN) and os.environ.get("STRATA_NO_FAST") != "1":
+        try:
+            return lidar_points_fast(views, poses, cams, dataset, voxel, max_depth)
+        except Exception as e:
+            log(f"strata-fast failed ({e}); falling back to numpy")
+    return lidar_points_numpy(views, poses, cams, dataset, voxel, max_depth)
+
+
+def lidar_points_fast(views, poses, cams, dataset, voxel, max_depth, min_count=2):
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=str(dataset.parent)) as td:
+        job, outp = Path(td) / "job.bin", Path(td) / "out.bin"
+        n = 0
+        with open(job, "wb") as f:
+            f.write(struct.pack("<4sIddI", b"SFJ1", 0, voxel, max_depth, min_count))
+            for v in views:
+                if v.name not in poses:
+                    continue
+                d = depth_metres(v, min_conf=2)
+                if d is None:
+                    continue
+                h, w = d.shape
+                model, W, H, p = cams[v.name]
+                if model == "PINHOLE":
+                    fx, fy, cx, cy = p[:4]
+                else:
+                    fx = fy = p[0]
+                    cx, cy = p[1], p[2]
+                f.write(struct.pack("<II4dII", w, h, fx, fy, cx, cy, W, H))
+                f.write(np.ascontiguousarray(poses[v.name], "<f8").reshape(-1).tobytes())
+                f.write(np.ascontiguousarray(d, "<f4").tobytes())
+                path = str(dataset / "images" / v.name).encode()
+                f.write(struct.pack("<I", len(path)) + path)
+                n += 1
+            f.seek(4)
+            f.write(struct.pack("<I", n))
+        r = subprocess.run([FAST_BIN, "fuse-lidar", str(job), str(outp)], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or "exit %d" % r.returncode)
+        log(r.stderr.strip())
+        b = outp.read_bytes()
+        assert b[:4] == b"SFP1", "bad output magic"
+        cnt = struct.unpack_from("<Q", b, 4)[0]
+        rec = np.frombuffer(b, np.dtype([("p", "<f8", 3), ("c", "u1", 3)]), count=cnt, offset=12)
+        return rec["p"].copy(), rec["c"].copy()
+
+
+def lidar_points_numpy(views, poses, cams, dataset, voxel, max_depth):
     allp, allc = [], []
     for v in views:
         if v.name not in poses:

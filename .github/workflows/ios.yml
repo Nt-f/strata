@@ -46,6 +46,20 @@ jobs:
           python3 pipeline/tests/verify_core.py /tmp/core-out
           python3 pipeline/tests/test_conventions.py
 
+  fast:
+    name: Rust hot paths (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build strata-fast
+        working-directory: pipeline/fast
+        run: cargo build --release
+      - name: Rust vs numpy (LiDAR fusion, material LM)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-numpy python3-opencv >/dev/null
+          python3 pipeline/tests/check_fast.py 40
+          python3 pipeline/tests/check_fast_material.py
+
   ios:
     name: iOS build (TestFlight when signing secrets are set)
     needs: core

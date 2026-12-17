@@ -35,7 +35,7 @@ Method
    the tile is a whole number of seam periods so they continue across the wrap. Height =
    Frankot-Chellappa integration of the tiled normal map (periodic, so it tiles too), in metres.
 """
-import argparse, json, math, sys, tempfile, time, zipfile
+import argparse, json, math, os, sys, tempfile, time, zipfile
 from pathlib import Path
 
 import cv2
@@ -382,7 +382,48 @@ LO = np.array([-1.5, -1.5, 0.04], np.float32)
 HI = np.array([1.5, 1.5, 1.0], np.float32)
 
 
+_FAST = None
+
+
+def _fast_lib():
+    """Rust per-texel LM (pipeline/fast, `cargo build --release`), or None -> numpy."""
+    global _FAST
+    if _FAST is None:
+        _FAST = False
+        import ctypes
+        path = os.environ.get("STRATA_FAST_LIB") or str(Path(__file__).resolve().parent / "fast/target/release/libstrata_fast.so")
+        if os.path.exists(path) and os.environ.get("STRATA_NO_FAST") != "1":
+            try:
+                lib = ctypes.CDLL(path)
+                f32p = ctypes.POINTER(ctypes.c_float)
+                lib.sf_lm_fit.argtypes = [ctypes.c_size_t, ctypes.c_size_t] + [f32p] * 10 + [ctypes.c_float] * 3 + [ctypes.c_int] + [f32p] * 5
+                lib.sf_lm_fit.restype = ctypes.c_int
+                _FAST = lib
+            except OSError as e:
+                log(f"strata-fast library unusable ({e}); using numpy")
+    return _FAST or None
+
+
 def lm_fit(theta, prior, pw, geo, Y, V, a, ks, sigma, iters):
+    lib = _fast_lib()
+    if lib is None:
+        return lm_fit_numpy(theta, prior, pw, geo, Y, V, a, ks, sigma, iters)
+    import ctypes
+    lt, vt, ht, ir2, th2 = geo
+    T, K = Y.shape[0], Y.shape[1]
+    c = lambda x: np.ascontiguousarray(x, np.float32)
+    ins = [c(theta), c(prior), c(pw), c(lt), c(vt), c(ht), c(ir2), c(th2), c(Y), c(np.broadcast_to(V, Y.shape))]
+    th_o, kd_o, ks_o = (np.empty((T, 3), np.float32) for _ in range(3))
+    E, info = np.empty((T, K, 3), np.float32), np.empty(T, np.float32)
+    ptr = lambda x: x.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+    r = lib.sf_lm_fit(T, K, *[ptr(x) for x in ins], float(a), float("nan") if ks is None else float(ks), float(sigma), int(iters),
+                      ptr(th_o), ptr(kd_o), ptr(ks_o), ptr(E), ptr(info))
+    if r != 0:
+        raise RuntimeError("sf_lm_fit failed (%d)" % r)
+    return th_o, kd_o, ks_o, E, info
+
+
+def lm_fit_numpy(theta, prior, pw, geo, Y, V, a, ks, sigma, iters):
     """Batched LM over (p, q, roughness) per texel with Huber IRLS weights and a Gaussian prior
     (prior: (T,3) centre, pw: (3,) weights = 1 / prior_std^2, in units of sigma^2)."""
     T = theta.shape[0]
