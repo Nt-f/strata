@@ -738,7 +738,7 @@ def find_root(raw):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("capture")
+    ap.add_argument("capture", help="capture or project: folder, .zip, or http(s) URL from the phone")
     ap.add_argument("-o", "--out", required=True)
     ap.add_argument("--from", dest="start", choices=STAGES, help="redo this stage and everything after it")
     ap.add_argument("--until", choices=STAGES, default="export")
@@ -755,16 +755,28 @@ def main():
     ap.add_argument("--max-cap", type=int, default=3000000)
     ap.add_argument("--train-args", default="", help="extra LichtFeld args")
     ap.add_argument("--no-train", action="store_true")
+    ap.add_argument("--train-objects", action="store_true", help="project mode: also train a splat per object scan")
+    ap.add_argument("--assets", default="", help="project mode: only these asset ids or kinds (comma list)")
     args = ap.parse_args()
     if args.no_train:
         args.until = "fuse"
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    raw = fetch(args.capture, out, redo=args.start == "extract")
+    root = find_root(raw)
+    if (root / "project.json").exists():
+        run_project(root, out, args)
+    else:
+        process_capture(root, out, args)
+
+
+def stage_book(out, args):
+    """need(stage) / mark(stage) over <out>/stages.json, honouring --from and --until."""
     done_file = out / "stages.json"
     done = json.loads(done_file.read_text()) if done_file.exists() else []
     if args.start:
-        done = done[:STAGES.index(args.start)]
+        done = [st for st in done if STAGES.index(st) < STAGES.index(args.start)]
 
     def need(stage):
         return stage not in done and STAGES.index(stage) <= STAGES.index(args.until)
@@ -772,35 +784,108 @@ def main():
     def mark(stage):
         done.append(stage)
         done_file.write_text(json.dumps(done))
+    return need, mark
 
+
+def fetch(capture, out, redo=False):
+    """Downloads / extracts / links the capture into <out>/raw once (cached as the 'extract' stage)."""
+    raw = out / "raw"
+    marker = out / ".extracted"
+    if marker.exists() and raw.exists() and not redo:
+        return raw
+    if raw.is_symlink():
+        raw.unlink()
+    shutil.rmtree(raw, ignore_errors=True)
+    src = Path(capture)
+    if capture.startswith(("http://", "https://")):
+        import urllib.request
+        dl = out / "capture.zip"
+        log(f"downloading {capture.split('?')[0]} ...")
+        with urllib.request.urlopen(capture) as resp, open(dl, "wb") as f:
+            got, last = 0, time.time()
+            while chunk := resp.read(8 << 20):
+                f.write(chunk)
+                got += len(chunk)
+                if time.time() - last > 5:
+                    log(f"  {got / 1e9:.2f} GB")
+                    last = time.time()
+        log(f"downloaded {got / 1e9:.2f} GB")
+        src = dl
+    if src.is_dir():
+        raw.symlink_to(src.resolve())
+    else:
+        with zipfile.ZipFile(src) as z:
+            z.extractall(raw)
+    marker.write_text("1")
+    return raw
+
+
+def run_project(root, out, args):
+    """Project mode: every asset by kind, then the room kit (docs/FORMAT.md -> Projects)."""
+    pj = json.loads((root / "project.json").read_text())
+    assets = []
+    for d in sorted((root / "assets").iterdir()) if (root / "assets").exists() else []:
+        cj = d / "capture.json"
+        if not d.is_dir() or not cj.exists():
+            continue
+        pb = json.loads(cj.read_text()).get("project") or {}
+        assets.append((d, pb.get("kind", "?"), pb.get("name", d.name), pb))
+    only = {x for x in args.assets.split(",") if x}
+    if only:
+        assets = [a for a in assets if a[0].name in only or a[1] in only]
+    log(f"project '{pj.get('name')}' ({pj.get('id')}): {len(assets)} assets, anchor {pj.get('anchor')}")
+    summary = {"project": pj.get("id"), "name": pj.get("name"), "anchor": pj.get("anchor"), "assets": {}}
+    for d, kind, name, pb in assets:
+        aout = out / "assets" / d.name
+        aout.mkdir(parents=True, exist_ok=True)
+        if pb.get("anchor") and not pb.get("relocalized") and kind in ("object", "fixture", "photos", "material"):
+            log(f"  WARNING {name}: recorded without aligning to the room; its poses are in its own frame")
+        log(f"--- {kind} '{name}' ({d.name})")
+        entry = {"kind": kind, "name": name, "relocalized": pb.get("relocalized"), "out": str(aout)}
+        try:
+            if kind == "room":
+                process_capture(d, aout, args)
+            elif kind == "object":
+                sub = argparse.Namespace(**vars(args))
+                if not args.train_objects:
+                    sub.until = "fuse" if STAGES.index(args.until) >= STAGES.index("fuse") else args.until
+                process_capture(d, aout, sub)
+            elif kind == "material":
+                try:
+                    import material
+                except ImportError:
+                    material = None
+                if material is None:
+                    log("  material.py not available; skipping fit")
+                else:
+                    entry["material"] = material.process(d, aout)
+            elif kind in ("reference", "rig"):
+                if not args.no_train and args.train_objects:
+                    process_capture(d, aout, args)
+                else:
+                    log("  unposed reference asset: kept as-is (use --train-objects to solve/train it)")
+            else:
+                log("  posed stills: used directly by the room kit")
+            entry["ok"] = True
+        except SystemExit as e:              # one bad asset must not sink the project
+            log(f"  FAILED: {e}")
+            entry.update(ok=False, error=str(e))
+        summary["assets"][d.name] = entry
+    try:
+        import kit
+        log("--- room kit")
+        summary["kit"] = kit.build_kit(root, out, ingest_out=out / "assets")
+    except ImportError:
+        log("kit.py not available; skipping the room kit")
+    (out / "project_report.json").write_text(json.dumps(summary, indent=1, default=str))
+    log("project done:", out / "project_report.json")
+
+
+def process_capture(root, out, args):
+    out.mkdir(parents=True, exist_ok=True)
+    need, mark = stage_book(out, args)
     report_file = out / "report.json"
     report = json.loads(report_file.read_text()) if report_file.exists() else {}
-
-    raw = out / "raw"
-    if need("extract"):
-        shutil.rmtree(raw, ignore_errors=True)
-        src = Path(args.capture)
-        if args.capture.startswith(("http://", "https://")):
-            import urllib.request
-            dl = out / "capture.zip"
-            log(f"downloading {args.capture.split('?')[0]} ...")
-            with urllib.request.urlopen(args.capture) as resp, open(dl, "wb") as f:
-                got, last = 0, time.time()
-                while chunk := resp.read(8 << 20):
-                    f.write(chunk)
-                    got += len(chunk)
-                    if time.time() - last > 5:
-                        log(f"  {got / 1e9:.2f} GB")
-                        last = time.time()
-            log(f"downloaded {got / 1e9:.2f} GB")
-            src = dl
-        if src.is_dir():
-            raw.symlink_to(src.resolve())
-        else:
-            with zipfile.ZipFile(src) as z:
-                z.extractall(raw)
-        mark("extract")
-    root = find_root(raw)
     meta, views = load_v1(root) if (root / "capture.json").exists() else load_legacy(root)
     meta.setdefault("name", root.name)
     log(f"capture '{meta.get('name')}': {meta.get('format', 'strata-capture')}, {len(views)} candidate views")

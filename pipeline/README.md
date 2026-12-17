@@ -48,3 +48,68 @@ Optional: `pip install rawpy` for ProRAW (`.dng`) Pro-mode photos. HEIC is decod
 - `tests/verify_core.py`: checks that the Swift core's ZIP64 and depth records read back in Python. Run `swift test` with `STRATA_TEST_OUT` set first.
 
 Result on the 11 Forshay library capture: the reference solve is the verified COLMAP re-solve. Your phone's ARKit poses were off by 6.9 cm median (p90 12.9 cm); ingest brings that to 0.9 cm median (p90 2.1 cm).
+
+## Room kit
+
+Turns a project (many assets of one room in one ARKit frame, see `docs/FORMAT.md` "Projects") into a kit for a clean rebuild. Blender builds the scene by script. Agents add better models; they don't model freely in Blender.
+
+```
+$VENV/bin/python -I kit.py PROJECT_DIR_OR_ZIP -o OUT [--ingest-out DIR]
+blender -b --factory-startup --python-exit-code 1 --python blender_build.py -- OUT/kit OUT/room.blend [--render-check]
+```
+
+`kit.py` writes `OUT/kit/`:
+
+| Path | Contents |
+|---|---|
+| `kit.json` | Units m, ARKit world (+Y up). Lists: walls/doors/windows/openings/floor (RoomPlan `elements.json` of the anchor room), `objects` (scanned), `roomplan_objects` + `unscanned_objects` (upright boxes), `fixtures`, `materials`, `photos` (file, c2w row-major ARKit camera, K, w, h), `warnings`. |
+| `refs/<asset>/` | Reference stills of room/photos/fixture assets. |
+| `objects/<asset>/` | `box.json`, `photos/` + `photos.json`, `scan_mm.stl` / `scan_mm.ply`, `README.txt` (the agent's task). |
+| `materials/<asset>/` | Fitted maps from `INGEST_OUT/<asset>/material/` (`albedo/normal/roughness/height.png`, `material_out.json` with `size_m`). Default `OUT/ingest` if present. Without it the raw sample asset is recorded. |
+
+**Object scan.** `scan_mm.*` is the object asset's `mesh/mesh.ply`, processed as follows:
+
+1. Cropped to the fitted box plus 3 cm.
+2. Support-plane triangles removed: within 1.5 cm of `supportY` and |n_y| > 0.9.
+3. Written in the **object CAD frame**: right-handed, Z up, **millimetres**:
+   - origin = centre of the box base (`center − h/2`)
+   - +X = box local x (width)
+   - +Y = −(box local z)
+   - +Z = up
+
+The object CAD frame is the Blender object frame at `location = base`, `rotation_euler.z = yaw`. An agent reverse-engineers the scan in ScanRuler (MCP `scanruler`) and saves `model.stl|obj|glb|ply` into the same folder, in the same frame and units. On the next build the model replaces the box placeholder. Re-running `kit.py` never deletes `model.*`.
+
+**Scene** (`blender_build.py`; ARKit (x, y, z) → Blender (x, −z, y)). The output is organised in collections: Architecture, Openings, Objects, Fixtures, Cameras, Placeholders.
+
+- **Walls:** 10 cm solids, pushed outward from the room centroid. RoomPlan's facing direction is not trusted. The inner face lies on the RoomPlan plane, and the ends run past the corners by the wall thickness.
+- **Openings:** doors, windows and openings are cut with applied Booleans and get placeholder frames.
+- **Floor and ceiling:** the floor comes from the floor polygon, falling back to its rectangle, then to the hull of the wall bottoms. The ceiling sits at the top of the highest wall.
+- **Objects:** each scanned object is its model or a box placeholder. Unscanned RoomPlan objects are boxes in Placeholders.
+- **Fixtures:** discs oriented along the surface normal.
+- **Materials:** fitted materials use Principled BSDF with box-projected object coordinates scaled to `size_m`. They go on floor, wall, ceiling or `object:<id>`; everything else is grey.
+- **Cameras:** one per posed still, with intrinsics from K: lens = fx·36/max(w,h), shift from cx/cy. Each camera's `w`/`h` are stored as custom properties, and the photo is set as its background image.
+- **Render check:** `--render-check` renders 3 cameras at about 320 px next to the .blend.
+
+**Not placed:** unrelocalized assets (`relocalized: false`) are listed and flagged but left out of the scene.
+
+**Test.** `tests/check_kit.py [--work DIR]` builds a synthetic project with `tests/make_kit_synthetic.py`: a rotated, offset 4×3.5×2.6 m room, two walls facing outward, a yaw-30° table with an asymmetric marker, fixtures, photos (one portrait), and a fitted material. It runs both scripts headless and checks:
+
+- wall planes and heights (< 1 mm)
+- door/window holes, by ray
+- box corners, including the yaw sign
+- the STL frame and units
+- the Blender camera projection against a numpy pinhole (< 0.05 px)
+- placement of a dropped-in `model.stl`, vertex by vertex
+- the render-check PNGs
+
+**Limitations:**
+
+- **Pixel aspect:** square pixels are assumed (fx is used; fy/fx is stored on the camera).
+- **Wall polygons:** RoomPlan wall polygons are used as given, without corner extension. The synthetic test has no wall polygons, so this path is untested.
+- **Drop-in formats:** STL, OBJ and PLY drop-ins are tested. GLB goes through Blender's glTF importer (Y-up to Z-up) and is untested.
+- **Model materials:** imported models lose their own materials. Meshes are merged, then get grey or `object:<id>`.
+- **Frame registration:** `session_to_project` is not applied.
+- **Anchor:** the anchor asset always counts as in the project frame, whatever its `relocalized` flag says.
+- **Unit detection:** model units are taken as mm unless the extent shows metres.
+- **Openings:** door/window frames are placeholders.
+- **Non-anchor assets:** assets that weren't relocalized need PC registration before they can be placed.

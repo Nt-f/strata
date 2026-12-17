@@ -256,6 +256,8 @@ final class MaterialTool: ObservableObject {
     @Published var u = SIMD3<Float>(1, 0, 0)
     @Published var label = ""
     @Published var appliesTo = "floor"
+    /// Wood grain / pattern direction: "u" = left↔right on screen when tapped, "v" = up↕down, "none".
+    @Published var grain = "none"
     @Published var covered = Set<Int>()
     @Published var distance: Double?
     let size: Float = 0.30
@@ -334,6 +336,7 @@ final class MaterialTool: ObservableObject {
     func freeze() {
         var o: [String: Any] = ["label": label.isEmpty ? "material" : label, "applies_to": appliesTo,
                                 "repeat_m": NSNull(), "exposure_locked": true, "white_balance_locked": true,
+                                "grain_axis": grain,
                                 "angle_bins_covered": covered.count, "angle_bins_total": Self.binCount]
         if let p = origin {
             o["plane"] = ["origin": SceneTap.vec(p), "normal": SceneTap.vec(normal), "u": SceneTap.vec(u),

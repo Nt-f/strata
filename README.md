@@ -6,6 +6,48 @@ iOS capture app for Gaussian splats, LiDAR and RoomPlan, plus the PC pipeline th
 iPhone/iPad Pro ──capture──▶ bundle (zip / Wi-Fi) ──▶ pipeline/ingest.py ──▶ COLMAP re-solve ─▶ LichtFeld ─▶ .ply / .sog
 ```
 
+## Projects: clean room rebuilds
+
+A **project** is one place (say "Bedroom") holding many assets in one shared coordinate frame. Name it
+in the Projects tab, then capture:
+
+1. **Room scan** (do this first). A full AR + LiDAR + RoomPlan walk-through. Its ARKit world map
+   becomes the project's *anchor*. Every later asset loads that map and does not record until ARKit
+   has relocalized into it, so everything lands in the same room coordinates. The screen shows
+   "Aligning…" and then "In room frame". You can record without aligning, but the asset is then
+   flagged and stays in its own frame.
+2. **Objects** (light scans, about a dozen). Tap the object: an upright box is fitted from the LiDAR mesh
+   (wall and neighbour rejection, table-top support) and updates live with its dimensions while you
+   orbit. It saves `object.json` plus a 1440p stream, stills and the scene mesh.
+3. **Fixtures** (smoke detectors, vents, outlets…). Pick a category, tap the fixture to record its 3D
+   position and surface normal, take 2–3 photos, optionally measure between two taps, then press
+   Done. Names auto-number ("Vent 3").
+4. **Placement photos**: posed stills in the room frame.
+5. **Material samples**: tap a flat patch to get a 30 cm target. Sweep over it from 0–60° at
+   20–45 cm while the torch flashes on and off and exposure stays locked. The angle guide counts the
+   17 view-angle bins.
+6. **Reference / Rig**: Pro Camera (48 MP, ProRAW) or 0.5×+1× captures filed under the project.
+
+Export the project ZIP, or pull it over Wi-Fi, then run
+`python pipeline/ingest.py <project.zip | http://phone:8642/p/<id>.zip?k=KEY> -o out/Bedroom`.
+This trains the room splat, solves each object scan, fits PBR maps for each material and writes the
+**room kit** (`out/Bedroom/kit/`):
+- RoomPlan walls, openings and floor;
+- object boxes;
+- each object's scan cropped to its box, in millimetres in the object's own frame, ready for
+  ScanRuler;
+- fixtures, materials, and posed reference photos.
+
+`blender_build.py` then builds the Blender scene from the kit deterministically, with one camera
+per reference photo for comparison. See `pipeline/README.md`.
+
+**Object models via ScanRuler.** An agent with the ScanRuler MCP (`claude mcp add --scope user
+scanruler -- npx -y scanruler-mcp@latest`, with the scanruler.com tab open) reverse-engineers each
+`kit/objects/<id>/scan_mm.stl` into a clean parametric model. It exports `model.stl` into the same
+folder, and the Blender build swaps it in for the placeholder box. iPhone LiDAR noise is around a
+centimetre, so expect clean boxes, cylinders and fillets rather than fine detail. Use the object's
+photos for the details.
+
 ## Capture modes
 
 | Mode | What it records | Poses |

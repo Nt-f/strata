@@ -329,6 +329,13 @@ struct ProjectARView: View {
                 }
             }
             .disabled(rec.state != .idle)
+            Picker("Grain", selection: $material.grain) {
+                Text("No grain").tag("none")
+                Text("Grain ↔").tag("u")
+                Text("Grain ↕").tag("v")
+            }
+            .pickerStyle(.segmented)
+            .disabled(rec.state != .idle)
             if material.origin == nil {
                 Text("Tap a flat, evenly lit patch of the material").font(.callout)
             } else {
