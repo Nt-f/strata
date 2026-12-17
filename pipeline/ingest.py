@@ -51,32 +51,62 @@ def read_jsonl(p):
     return out
 
 
-def read_depth_bin(p):
-    """{i: (t, depth float32 HxW metres, conf uint8 HxW or None)} - tolerant of a truncated tail."""
+class LazyDepth:
+    """One depth.bin record, decoded on access (depth, conf) and not cached: a long take holds
+    thousands of records, and keeping them all decoded cost gigabytes."""
+    __slots__ = ("path", "off", "w", "h", "nd", "nc")
+
+    def __init__(self, path, off, w, h, nd, nc):
+        self.path, self.off, self.w, self.h, self.nd, self.nc = path, off, w, h, nd, nc
+
+    def load(self):
+        with open(self.path, "rb") as f:
+            f.seek(self.off)
+            b = f.read(self.nd + self.nc)
+        d = np.frombuffer(zlib.decompress(b[:self.nd], -15), "<f2").astype(np.float32).reshape(self.h, self.w)
+        c = np.frombuffer(zlib.decompress(b[self.nd:], -15), np.uint8).reshape(self.h, self.w) if self.nc else None
+        return d, c
+
+    def __getitem__(self, k):
+        return self.load()[k]
+
+    def __iter__(self):
+        return iter(self.load())
+
+
+def read_depth_bin(p, lazy=False):
+    """{i: (t, depth float32 HxW metres, conf uint8 HxW or None)}; with lazy=True {i: (t, LazyDepth)}
+    (headers only, records decode on demand). Tolerant of a truncated tail; corrupt records are skipped."""
     recs = {}
     if not p.exists():
         return recs
-    b = p.read_bytes()
-    o, hdr = 0, struct.Struct("<4sIdHHII")
-    while o + hdr.size <= len(b):
-        magic, i, t, w, h, nd, nc = hdr.unpack_from(b, o)
-        if magic != b"SDP1":
-            log(f"warning: {p.name}: bad magic at byte {o}, stopping")
-            break
-        o += hdr.size
-        if o + nd + nc > len(b):
-            break
-        try:
-            d = np.frombuffer(zlib.decompress(b[o:o + nd], -15), "<f2").astype(np.float32).reshape(h, w)
-            c = np.frombuffer(zlib.decompress(b[o + nd:o + nd + nc], -15), np.uint8).reshape(h, w) if nc else None
-        except Exception as e:                        # corrupt record: skip it, keep going
-            log(f"warning: {p.name}: record {i} unreadable ({e})")
+    size = p.stat().st_size
+    hdr = struct.Struct("<4sIdHHII")
+    with open(p, "rb") as f:
+        o = 0
+        while o + hdr.size <= size:
+            f.seek(o)
+            magic, i, t, w, h, nd, nc = hdr.unpack(f.read(hdr.size))
+            if magic != b"SDP1":
+                log(f"warning: {p.name}: bad magic at byte {o}, stopping")
+                break
+            o += hdr.size
+            if o + nd + nc > size:
+                break
+            recs[i] = (t, LazyDepth(p, o, w, h, nd, nc))
             o += nd + nc
-            continue
-        o += nd + nc
-        recs[i] = (t, d, c)
-    return recs
+    if lazy:
+        return recs
+    out = {}
+    for i, (t, ld) in recs.items():
+        try:
+            out[i] = (t,) + tuple(ld.load())
+        except Exception as e:
+            log(f"warning: {p.name}: record {i} unreadable ({e})")
+    return out
 
+
+# ----------------------------------------------------------------------------- selection
 
 IMU_KINDS = {1: "accel", 2: "gyro", 3: "motion", 4: "mag"}
 
@@ -129,7 +159,7 @@ class View:
 
 
 def _depth(rec):
-    return (rec[1], rec[2]) if rec else None
+    return rec[1] if rec else None
 
 
 def load_v1(raw):
@@ -138,7 +168,7 @@ def load_v1(raw):
     # AR mode: posed stream + posed stills
     frames = read_jsonl(raw / "stream/frames.jsonl")
     if frames and (raw / "stream/rgb.mov").exists():
-        dep = read_depth_bin(raw / "stream/depth.bin")
+        dep = read_depth_bin(raw / "stream/depth.bin", lazy=True)
         for n, f in enumerate(frames):
             views.append(View(name=f"s_{f['i']:06d}.jpg", group="stream", src=raw / "stream/rgb.mov", vidx=n,
                               K=np.array(f["K"], float), w=f["w"], h=f["h"], c2w=pose16(f["pose"]), t=f["t"],
@@ -146,7 +176,7 @@ def load_v1(raw):
                               speed=(f.get("ang", 0.0), f.get("lin", 0.0))))
     stills = read_jsonl(raw / "stills/stills.jsonl")
     if stills:
-        dep = read_depth_bin(raw / "stills/depth.bin")
+        dep = read_depth_bin(raw / "stills/depth.bin", lazy=True)
         for st in stills:
             views.append(View(name=f"h_{st['i']:06d}.jpg", group="still", src=raw / "stills" / st["file"], vidx=None,
                               K=np.array(st["K"], float), w=st["w"], h=st["h"], c2w=pose16(st["pose"]), t=st["t"],
@@ -154,7 +184,7 @@ def load_v1(raw):
     # Pro mode: unposed photos (any lens) + videos
     pro = read_jsonl(raw / "pro/pro.jsonl")
     if pro:
-        dep = read_depth_bin(raw / "pro/depth.bin")
+        dep = read_depth_bin(raw / "pro/depth.bin", lazy=True)
         for ph in pro:
             views.append(View(name=f"p_{ph['i']:06d}.jpg", group="pro-" + ph.get("lens", "wide"), src=raw / "pro" / ph["file"],
                               vidx=None, K=np.array(ph["K"], float) if ph.get("K") else None, w=ph["w"], h=ph["h"],
@@ -181,7 +211,7 @@ def load_v1(raw):
         lines = read_jsonl(raw / f"rig/{cam}.jsonl")
         if not lines or not (raw / f"rig/{cam}.mov").exists():
             continue
-        dep = read_depth_bin(raw / "rig/depth.bin") if cam == "wide" else {}
+        dep = read_depth_bin(raw / "rig/depth.bin", lazy=True) if cam == "wide" else {}
         for n, f in enumerate(lines):
             g = None
             if mt is not None and len(mt):
@@ -400,9 +430,13 @@ def depth_metres(v, min_conf=1):
     """Depth map (metres, 0 = none) at LiDAR resolution, or None. Legacy PNGs are returned as-is (unknown units)."""
     if v.depth is None:
         return None
-    if isinstance(v.depth[0], str):
+    if isinstance(v.depth, tuple) and isinstance(v.depth[0], str):
         return None
-    d, c = v.depth
+    try:
+        d, c = v.depth.load() if isinstance(v.depth, LazyDepth) else v.depth
+    except Exception as e:                        # corrupt record: treat as no depth
+        log(f"warning: {v.name}: depth unreadable ({e})")
+        return None
     d = np.where(np.isfinite(d), d, 0)
     if c is not None:
         d = np.where(c >= min_conf, d, 0)
@@ -410,10 +444,12 @@ def depth_metres(v, min_conf=1):
 
 
 def write_depth_png(v, dst, wh):
-    if isinstance(v.depth[0], str):
+    if isinstance(v.depth, tuple) and isinstance(v.depth[0], str):
         shutil.copy(v.depth[1], dst)
         return
     d = depth_metres(v)
+    if d is None:
+        return
     valid = (d > 0).astype(np.float32)
     W, H = wh
     num = cv2.resize(d * valid, (W, H), interpolation=cv2.INTER_LINEAR)
