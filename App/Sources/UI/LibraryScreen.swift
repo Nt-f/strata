@@ -233,7 +233,7 @@ struct AssetScreen: View {
             JobRow(folder: folder, kind: "objectcapture")
         case .materialPreview:
             Button { MaterialPreviewJob.start(folder: folder, name: name) } label: {
-                actionLabel("Preview the material", "Colour, shine and bump maps on a sphere.", "square.grid.3x3.fill")
+                actionLabel("Preview the material", "Colour, shine and bump maps on a floor patch.", "square.grid.3x3.fill")
             }
             JobRow(folder: folder, kind: "materialpreview")
             MaterialPreviewImages(folder: folder)

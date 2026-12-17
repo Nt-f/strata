@@ -81,11 +81,178 @@ public enum MaterialPreview {
         public var roughness: [Float]    // n·n
         public var normal: [Float]       // n·n·3, tangent space, +z out of the surface, encoded 0…1
         public var views: Int
+        /// Median |shift| (texels) applied to line the views up; large values mean the ARKit poses drifted.
+        public var alignShift: Double = 0
+    }
+
+    // MARK: view alignment
+    //
+    // ARKit poses drift by a centimetre or more during a sweep, so the rectified views of the same
+    // square don't line up texel for texel; a straight median then smears the pattern (planks, grout)
+    // and turns every edge into a fake "highlight" in the roughness. Each view is shifted (whole
+    // texels, coarse-to-fine, normalised cross-correlation of high-passed luminance) onto the
+    // median of all views, twice.
+
+    /// Luminance of an RGB map.
+    static func luminance(_ v: [Float], n: Int) -> [Float] {
+        var l = [Float](repeating: 0, count: n * n)
+        for i in 0..<(n * n) { l[i] = 0.2126 * v[3 * i] + 0.7152 * v[3 * i + 1] + 0.0722 * v[3 * i + 2] }
+        return l
+    }
+
+    /// Separable box blur (radius r, edges clamped), w×h single channel.
+    static func boxBlur(_ a: [Float], w: Int, h: Int, r: Int) -> [Float] {
+        guard r > 0 else { return a }
+        var tmp = [Float](repeating: 0, count: w * h), out = tmp
+        let norm = 1 / Float(2 * r + 1)
+        for y in 0..<h {
+            for x in 0..<w {
+                var s: Float = 0
+                for k in -r...r { s += a[y * w + min(w - 1, max(0, x + k))] }
+                tmp[y * w + x] = s * norm
+            }
+        }
+        for y in 0..<h {
+            for x in 0..<w {
+                var s: Float = 0
+                for k in -r...r { s += tmp[min(h - 1, max(0, y + k)) * w + x] }
+                out[y * w + x] = s * norm
+            }
+        }
+        return out
+    }
+
+    /// Detail only: image minus its blur (removes shading and exposure differences).
+    static func highPass(_ a: [Float], w: Int, r: Int) -> [Float] {
+        let b = boxBlur(a, w: w, h: w, r: r)
+        return zip(a, b).map { $0 - $1 }
+    }
+
+    /// Averages f×f blocks.
+    static func downsample(_ a: [Float], n: Int, f: Int) -> [Float] {
+        let m = n / f
+        var out = [Float](repeating: 0, count: m * m)
+        let k = 1 / Float(f * f)
+        for y in 0..<m {
+            for x in 0..<m {
+                var s: Float = 0
+                for j in 0..<f { for i in 0..<f { s += a[(y * f + j) * n + x * f + i] } }
+                out[y * m + x] = s * k
+            }
+        }
+        return out
+    }
+
+    /// Normalised cross-correlation of ref(x, y) with img(x + dx, y + dy) over their overlap.
+    static func ncc(_ ref: [Float], _ img: [Float], m: Int, dx: Int, dy: Int) -> Float {
+        let x0 = max(0, -dx), x1 = min(m, m - dx), y0 = max(0, -dy), y1 = min(m, m - dy)
+        guard x1 - x0 > m / 2, y1 - y0 > m / 2 else { return -1 }
+        var ab: Float = 0, aa: Float = 0, bb: Float = 0
+        ref.withUnsafeBufferPointer { r in
+            img.withUnsafeBufferPointer { g in
+                for y in y0..<y1 {
+                    let ro = y * m, go = (y + dy) * m + dx
+                    for x in x0..<x1 {
+                        let a = r[ro + x], b = g[go + x]
+                        ab += a * b; aa += a * a; bb += b * b
+                    }
+                }
+            }
+        }
+        return ab / max(1e-12, (aa * bb).squareRoot())
+    }
+
+    /// Best integer shift of `img` onto `ref` within ±range around (cx, cy).
+    static func bestShift(_ ref: [Float], _ img: [Float], m: Int, cx: Int, cy: Int, range: Int) -> (Int, Int) {
+        var best = (cx, cy), score: Float = -2
+        for dy in (cy - range)...(cy + range) {
+            for dx in (cx - range)...(cx + range) {
+                // a tiny preference for small shifts breaks ties on repeating patterns (tiles, herringbone)
+                let s = ncc(ref, img, m: m, dx: dx, dy: dy) - 0.002 * Float(abs(dx) + abs(dy))
+                if s > score { score = s; best = (dx, dy) }
+            }
+        }
+        return best
+    }
+
+    /// Shift of view luminance `l` onto reference luminance `ref` (both n×n), coarse to fine.
+    static func shift(of l: [Float], onto ref: [Float], n: Int, maxShift: Int) -> (dx: Int, dy: Int) {
+        var levels: [Int] = []
+        var f = 1
+        while n / f >= 64, f <= 8 { levels.append(f); f *= 2 }
+        levels.reverse()                                   // coarsest first
+        var cur = (0, 0)
+        var first = true
+        for f in levels {
+            let m = n / f
+            let r = downsample(ref, n: n, f: f), g = downsample(l, n: n, f: f)
+            let hr = highPass(r, w: m, r: 3), hg = highPass(g, w: m, r: 3)
+            let range = first ? max(1, maxShift / f) : 2
+            cur = bestShift(hr, hg, m: m, cx: cur.0, cy: cur.1, range: range)
+            first = false
+            if f > 1 { cur = (cur.0 * 2, cur.1 * 2) }
+        }
+        return cur
+    }
+
+    /// Moves an RGB map by (dx, dy): out(x, y) = v(x + dx, y + dy), edges clamped.
+    static func shifted(_ v: [Float], n: Int, dx: Int, dy: Int) -> [Float] {
+        guard dx != 0 || dy != 0 else { return v }
+        var out = [Float](repeating: 0, count: v.count)
+        for y in 0..<n {
+            let sy = min(n - 1, max(0, y + dy))
+            for x in 0..<n {
+                let s = 3 * (sy * n + min(n - 1, max(0, x + dx))), t = 3 * (y * n + x)
+                out[t] = v[s]; out[t + 1] = v[s + 1]; out[t + 2] = v[s + 2]
+            }
+        }
+        return out
+    }
+
+    /// Per-texel median of several single-channel maps.
+    static func medianMap(_ maps: [[Float]], count: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: count)
+        var buf = [Float](repeating: 0, count: maps.count)
+        for t in 0..<count {
+            for k in 0..<maps.count { buf[k] = maps[k][t] }
+            buf.sort()
+            out[t] = buf[maps.count / 2]
+        }
+        return out
+    }
+
+    /// Lines the views up with each other. Returns the shifted views and each view's shift.
+    public static func align(views: [[Float]], n: Int, maxShift: Int = 32) -> (views: [[Float]], shifts: [(dx: Int, dy: Int)]) {
+        guard views.count >= 2 else { return (views, views.map { _ in (0, 0) }) }
+        let lums = views.map { luminance($0, n: n) }
+        var shifts = views.map { _ in (dx: 0, dy: 0) }
+        for _ in 0..<2 {
+            let current = zip(lums, shifts).map { l, s -> [Float] in
+                guard s.dx != 0 || s.dy != 0 else { return l }
+                var o = [Float](repeating: 0, count: n * n)
+                for y in 0..<n { for x in 0..<n { o[y * n + x] = l[min(n - 1, max(0, y + s.dy)) * n + min(n - 1, max(0, x + s.dx))] } }
+                return o
+            }
+            let ref = medianMap(current, count: n * n)
+            shifts = lums.map { shift(of: $0, onto: ref, n: n, maxShift: maxShift) }
+            // remove the common drift so the result stays centred on the sample square
+            let mx = shifts.map(\.dx).sorted()[shifts.count / 2], my = shifts.map(\.dy).sorted()[shifts.count / 2]
+            shifts = shifts.map { (dx: $0.dx - mx, dy: $0.dy - my) }
+        }
+        return (zip(views, shifts).map { shifted($0, n: n, dx: $1.dx, dy: $1.dy) }, shifts)
     }
 
     /// views: rectified n×n RGB textures (linear 0…1), all of the same sample.
-    public static func fit(views: [[Float]], n: Int, normalStrength: Float = 2.0) -> Maps? {
-        guard !views.isEmpty, views.allSatisfy({ $0.count == n * n * 3 }) else { return nil }
+    public static func fit(views input: [[Float]], n: Int, normalStrength: Float = 2.0, alignViews: Bool = true) -> Maps? {
+        guard !input.isEmpty, input.allSatisfy({ $0.count == n * n * 3 }) else { return nil }
+        var views = input
+        var alignShift = 0.0
+        if alignViews {
+            let a = align(views: input, n: n)
+            views = a.views
+            let mags = a.shifts.map { Double(abs($0.dx) + abs($0.dy)) }.sorted()
+            alignShift = mags.isEmpty ? 0 : mags[mags.count / 2]
+        }
         let V = views.count
         var albedo = [Float](repeating: 0, count: n * n * 3)
         var rough = [Float](repeating: 0, count: n * n)
@@ -117,6 +284,8 @@ public enum MaterialPreview {
             rough[t] = 0.9 - 0.75 * spec
             lum[t] = 0.2126 * albedo[3 * t] + 0.7152 * albedo[3 * t + 1] + 0.0722 * albedo[3 * t + 2]
         }
+        // the highlight ratio is noisy per texel: keep only its broad variation (shiny vs matte areas)
+        rough = boxBlur(rough, w: n, h: n, r: max(1, n / 32))
         // height ≈ luminance (dark grooves/joints low), normal from central differences (wrapping at borders: clamp)
         var normal = [Float](repeating: 0, count: n * n * 3)
         func L(_ x: Int, _ y: Int) -> Float { lum[min(n - 1, max(0, y)) * n + min(n - 1, max(0, x))] }
@@ -131,7 +300,7 @@ public enum MaterialPreview {
                 normal[3 * t] = nx * 0.5 + 0.5; normal[3 * t + 1] = ny * 0.5 + 0.5; normal[3 * t + 2] = nz * 0.5 + 0.5
             }
         }
-        return Maps(n: n, albedo: albedo, roughness: rough, normal: normal, views: V)
+        return Maps(n: n, albedo: albedo, roughness: rough, normal: normal, views: V, alignShift: alignShift)
     }
 
     /// 8-bit sRGB bytes for an RGB or gray float map.

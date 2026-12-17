@@ -367,6 +367,64 @@ final class CoreTests: XCTestCase {
         XCTAssertLessThan(m.normal[3 * (4 * n + 8) + 2], 0.99)
     }
 
+    /// Material preview alignment: drifted views of a plank-like texture are shifted back into place,
+    /// and the aligned median is much closer to the truth than the plain median.
+    func testMaterialPreviewAlignment() throws {
+        let n = 256
+        var rng = SystemRandomNumberGenerator()
+        // truth: diagonal planks with grain and dark joints, edge-padded so shifts sample real texture
+        let pad = 24, N = n + 2 * pad
+        var truth = [Float](repeating: 0, count: N * N)
+        // per-plank brightness and grain phase vary (like real wood): not exactly periodic
+        func hash(_ a: Int, _ b: Int) -> Float {
+            var h = UInt32(truncatingIfNeeded: a &* 73856093 ^ b &* 19349663)
+            h = (h ^ (h >> 13)) &* 0x5bd1e995; h ^= h >> 15
+            return Float(h % 1000) / 1000
+        }
+        for y in 0..<N { for x in 0..<N {
+            let u = x + y, w = x - y + 1000
+            let row = u / 40, plank = w / 90 + (row % 2) * 45 / 90
+            let joint: Float = (u % 40 < 2 || (w + (row % 2) * 45) % 90 < 2) ? 0.25 : 1
+            let grain = 0.08 * sin(Float(w) * (0.3 + 0.1 * hash(row, plank)) + 6 * hash(plank, row))
+            truth[y * N + x] = (0.4 + 0.3 * hash(row, plank) + grain) * joint
+        } }
+        func crop(_ ox: Int, _ oy: Int, gain: Float) -> [Float] {
+            var v = [Float](repeating: 0, count: n * n * 3)
+            for y in 0..<n { for x in 0..<n {
+                let a = truth[(y + pad + oy) * N + x + pad + ox] * gain + Float.random(in: -0.02...0.02, using: &rng)
+                for c in 0..<3 { v[3 * (y * n + x) + c] = a }
+            } }
+            return v
+        }
+        var offsets: [(Int, Int)] = []
+        var views: [[Float]] = []
+        for k in 0..<11 {
+            let o = k == 0 ? (0, 0) : (Int.random(in: -14...14, using: &rng), Int.random(in: -14...14, using: &rng))
+            offsets.append(o)
+            views.append(crop(o.0, o.1, gain: Float.random(in: 0.85...1.15, using: &rng)))
+        }
+        let a = MaterialPreview.align(views: views, n: n)
+        // shifts are recovered up to the common offset removed by align()
+        let rel = zip(a.shifts, offsets).map { (s, o) in (s.dx + o.0, s.dy + o.1) }
+        for r in rel { XCTAssertEqual(r.0, rel[0].0, accuracy: 1); XCTAssertEqual(r.1, rel[0].1, accuracy: 1) }
+        // sharpness: error of the median against the (re-centred) truth
+        func err(_ m: MaterialPreview.Maps, cx: Int, cy: Int) -> Double {
+            var e = 0.0, c = 0
+            for y in 32..<(n - 32) { for x in 32..<(n - 32) {
+                let t = truth[(y + pad + cy) * N + x + pad + cx]
+                e += Double(abs(m.albedo[3 * (y * n + x)] - t)); c += 1
+            } }
+            return e / Double(c)
+        }
+        let aligned = try XCTUnwrap(MaterialPreview.fit(views: views, n: n))
+        let plain = try XCTUnwrap(MaterialPreview.fit(views: views, n: n, alignViews: false))
+        let ea = err(aligned, cx: rel[0].0, cy: rel[0].1)
+        let ep = (-16...16).flatMap { dy in (-16...16).map { dx in err(plain, cx: dx, cy: dy) } }.min()!
+        XCTAssertLessThan(ea, 0.03)
+        XCTAssertLessThan(ea, ep * 0.6, "aligned \(ea) vs plain \(ep)")
+        XCTAssertGreaterThan(aligned.alignShift, 0)
+    }
+
     /// Splat fusion: a floor seen from two poses lands at y = 0 with the right colour; PLY layout.
     func testSplatFusion() throws {
         var f = SplatFusion(voxel: 0.05)

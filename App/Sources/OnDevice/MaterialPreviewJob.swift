@@ -93,7 +93,8 @@ enum MaterialPreviewJob {
         try writePNG(MaterialPreview.srgb8(maps.albedo), n: n, channels: 3, to: d.appendingPathComponent("albedo.png"))
         try writePNG(MaterialPreview.srgb8(maps.roughness, gamma: false), n: n, channels: 1, to: d.appendingPathComponent("roughness.png"))
         try writePNG(MaterialPreview.srgb8(maps.normal, gamma: false), n: n, channels: 3, to: d.appendingPathComponent("normal.png"))
-        let info: [String: Any] = ["views": maps.views, "size_m": size, "texels": n, "method": "on-device preview: median albedo, highlight-ratio roughness, luminance normal",
+        let info: [String: Any] = ["views": maps.views, "size_m": size, "texels": n, "method": "on-device preview: views aligned (NCC shifts), median albedo, smoothed highlight-ratio roughness, luminance normal",
+                                   "align_shift_texels_median": maps.alignShift,
                                    "note": "preview only; the PC material.py fit is the real one", "created": ISO8601DateFormatter().string(from: Date())]
         try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted, .sortedKeys]).write(to: d.appendingPathComponent("preview.json"))
         return "Preview from \(maps.views) views"
@@ -139,7 +140,7 @@ enum MaterialPreviewJob {
     }
 }
 
-/// The preview maps + a lit sphere wearing them.
+/// The preview maps + a lit floor patch wearing them.
 struct MaterialPreviewImages: View {
     let folder: URL
     @ObservedObject private var jobs = Jobs.shared
@@ -164,6 +165,9 @@ struct MaterialPreviewImages: View {
     }
 }
 
+/// The preview maps on a flat patch (2×2 repeats of the sample, tilted like a floor seen while
+/// standing) under a light that circles, so colour, shine and bumps all show. A sphere pinches a flat
+/// texture at its poles, which made every sample look like a pinwheel.
 struct MaterialSphere: UIViewRepresentable {
     let dir: URL
     func makeUIView(context: Context) -> SCNView {
@@ -171,33 +175,37 @@ struct MaterialSphere: UIViewRepresentable {
         v.backgroundColor = .black
         v.allowsCameraControl = true
         v.autoenablesDefaultLighting = false
+        v.antialiasingMode = .multisampling4X
         let s = SCNScene()
-        let g = SCNSphere(radius: 1)
-        g.segmentCount = 96
+        let g = SCNPlane(width: 2, height: 2)
         let m = SCNMaterial()
         m.lightingModel = .physicallyBased
         m.diffuse.contents = UIImage(contentsOfFile: dir.appendingPathComponent("albedo.png").path)
         m.roughness.contents = UIImage(contentsOfFile: dir.appendingPathComponent("roughness.png").path)
         m.normal.contents = UIImage(contentsOfFile: dir.appendingPathComponent("normal.png").path)
+        m.metalness.contents = 0.0
         for p in [m.diffuse, m.roughness, m.normal] {
             p.wrapS = .repeat; p.wrapT = .repeat
-            p.contentsTransform = SCNMatrix4MakeScale(3, 2, 1)
+            p.contentsTransform = SCNMatrix4MakeScale(2, 2, 1)
+            p.mipFilter = .linear
         }
         g.materials = [m]
-        s.rootNode.addChildNode(SCNNode(geometry: g))
-        let key = SCNNode(); key.light = SCNLight(); key.light?.type = .directional; key.light?.intensity = 1200
-        key.eulerAngles = SCNVector3(-0.7, 0.6, 0)
-        s.rootNode.addChildNode(key)
-        let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 250
+        let patch = SCNNode(geometry: g)
+        patch.eulerAngles = SCNVector3(-Float.pi / 2 * 0.62, 0, 0)          // tilted away, like a floor ahead of you
+        s.rootNode.addChildNode(patch)
+        // a light circling the patch: highlights sweep across, so shine (roughness) is visible
+        let orbit = SCNNode()
+        let key = SCNNode(); key.light = SCNLight(); key.light?.type = .omni; key.light?.intensity = 900
+        key.position = SCNVector3(1.2, 1.0, 1.2)
+        orbit.addChildNode(key)
+        orbit.runAction(.repeatForever(.rotateBy(x: 0, y: CGFloat.pi * 2, z: 0, duration: 6)))
+        s.rootNode.addChildNode(orbit)
+        let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 300
         s.rootNode.addChildNode(amb)
-        let cam = SCNNode(); cam.camera = SCNCamera(); cam.position = SCNVector3(0, 0, 3.2)
+        let cam = SCNNode(); cam.camera = SCNCamera(); cam.position = SCNVector3(0, 0.15, 2.4)
         s.rootNode.addChildNode(cam)
         v.scene = s
         v.pointOfView = cam
-        g.firstMaterial?.shaderModifiers = nil
-        SCNTransaction.begin()
-        s.rootNode.childNodes.first?.runAction(.repeatForever(.rotateBy(x: 0, y: 0.6, z: 0, duration: 4)))
-        SCNTransaction.commit()
         return v
     }
     func updateUIView(_ v: SCNView, context: Context) {}
