@@ -7,7 +7,6 @@ struct LibraryScreen: View {
     @State private var pendingDelete: CaptureItem?
     @State private var renaming: CaptureItem?
     @State private var nameText = ""
-    @State private var photos: [URL] = []
 
     var body: some View {
         NavigationStack {
@@ -116,6 +115,7 @@ struct AssetScreen: View {
     @State private var confirmDelete = false
     @State private var renaming = false
     @State private var nameText = ""
+    @State private var photos: [URL] = []
 
     var body: some View {
         List {
