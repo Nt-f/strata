@@ -165,6 +165,7 @@ struct AssetScreen: View {
                 .disabled(packing)
             }
             Section {
+                SendDiagnosticsButton(focus: folder, title: "Send diagnostics for this capture")
                 DisclosureGroup("Files") {
                     ForEach(files, id: \.self) { Text($0).font(.caption.monospaced()) }
                 }

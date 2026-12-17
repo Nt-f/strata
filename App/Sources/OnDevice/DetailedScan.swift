@@ -221,6 +221,7 @@ struct DetailedScanScreen: View {
                 }.buttonStyle(.borderedProminent).controlSize(.large)
             case .failed(let e):
                 GuideText(step: nil, title: "Detailed scan failed", detail: e)
+                SendDiagnosticsButton(focus: folder)
                 HStack {
                     Button("Try again") { m.retry() }.buttonStyle(.bordered)
                     Button("Close") { onClose() }.buttonStyle(.borderedProminent)

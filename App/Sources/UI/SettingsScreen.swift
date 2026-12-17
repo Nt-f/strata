@@ -59,6 +59,9 @@ struct SettingsScreen: View {
             Section {
                 NavigationLink("Advanced recording") { AdvancedSettings() }
                 NavigationLink("Diagnostics log") { DiagnosticsView() }
+                SendDiagnosticsButton()
+            } footer: {
+                Text("Something went wrong? Send diagnostics packs the app log and your latest captures' logs into one file to share. No photos or 3D data are included.")
             }
 
             Section("About") {
