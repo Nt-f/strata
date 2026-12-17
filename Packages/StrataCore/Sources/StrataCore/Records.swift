@@ -29,13 +29,22 @@ public struct FrameRecord: Sendable {
     public var blur: Double?
     public var angSpeed: Double         // rad/s
     public var linSpeed: Double         // m/s
+    public var wbGains: [Double]?       // device white-balance gains r g b
+    public var lensPosition: Double?    // 0 (near) … 1 (far)
+    public var exposureTargetOffset: Double?
+    public var hasSmoothDepth = false
+    public var features: Int?           // ARKit raw feature points this frame
 
     public init(i: Int, t: Double, pose: Pose, K: [Double], w: Int, h: Int, track: Track,
                 exposure: Double? = nil, iso: Double? = nil, ev: Double? = nil, lux: Double? = nil,
-                kelvin: Double? = nil, hasDepth: Bool, blur: Double? = nil, angSpeed: Double = 0, linSpeed: Double = 0) {
+                kelvin: Double? = nil, hasDepth: Bool, blur: Double? = nil, angSpeed: Double = 0, linSpeed: Double = 0,
+                wbGains: [Double]? = nil, lensPosition: Double? = nil, exposureTargetOffset: Double? = nil,
+                hasSmoothDepth: Bool = false, features: Int? = nil) {
         self.i = i; self.t = t; self.pose = pose; self.K = K; self.w = w; self.h = h; self.track = track
         self.exposure = exposure; self.iso = iso; self.ev = ev; self.lux = lux; self.kelvin = kelvin
         self.hasDepth = hasDepth; self.blur = blur; self.angSpeed = angSpeed; self.linSpeed = linSpeed
+        self.wbGains = wbGains; self.lensPosition = lensPosition; self.exposureTargetOffset = exposureTargetOffset
+        self.hasSmoothDepth = hasSmoothDepth; self.features = features
     }
 
     /// Hand-written JSON: this runs 30–60× a second, and the field order stays stable for diffing.
@@ -48,8 +57,13 @@ public struct FrameRecord: Sendable {
         if let v = kelvin { s += ",\"kelvin\":\(fmt(v, 0))" }
         s += ",\"d\":\(hasDepth)"
         if let v = blur { s += ",\"blur\":\(fmt(v, 5))" }
-        s += ",\"ang\":\(fmt(angSpeed, 4)),\"lin\":\(fmt(linSpeed, 4))}\n"
-        return s
+        s += ",\"ang\":\(fmt(angSpeed, 4)),\"lin\":\(fmt(linSpeed, 4))"
+        if let v = wbGains { s += ",\"wb\":\(fmtArray(v, 4))" }
+        if let v = lensPosition { s += ",\"lens\":\(fmt(v, 4))" }
+        if let v = exposureTargetOffset { s += ",\"eto\":\(fmt(v, 3))" }
+        if hasSmoothDepth { s += ",\"ds\":true" }
+        if let v = features { s += ",\"fp\":\(v)" }
+        return s + "}\n"
     }
 }
 

@@ -61,6 +61,12 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     private var depthWriter: DepthStreamWriter?
     private var stillsFile: AppendFile?
     private var stillDepth: DepthStreamWriter?
+    private var smoothDepthWriter: DepthStreamWriter?
+    private var featuresFile: AppendFile?
+    private let imu = IMULogger()
+    private var imuOn = false
+    private var featureCount = 0
+    private var camState: (iso: Double, wb: [Double], lens: Double, eto: Double)?
     private var frameIndex = 0
     private var stillIndex = 0
     private var motion = MotionTracker()
@@ -111,6 +117,9 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         c.planeDetection = []
         c.environmentTexturing = .none
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { c.frameSemantics.insert(.sceneDepth) }
+        if settings.recordSmoothedDepth, ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
+            c.frameSemantics.insert(.smoothedSceneDepth)
+        }
         if settings.sceneMesh, ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) { c.sceneReconstruction = .mesh }
         var fmt: ARConfiguration.VideoFormat?
         switch settings.streamFormat {
@@ -135,7 +144,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         if thermalObs == nil {
             thermalObs = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
                 let s = ProcessInfo.processInfo.thermalState
-                self?.q.async { self?.log?("thermal state -> \(ARRecorder.thermalName(s))") }
+                self?.q.async { self?.log?.write("thermal state -> \(ARRecorder.thermalName(s))") }
             }
         }
     }
@@ -171,7 +180,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         q.async {
             self.folder = folder
             self.log = CaptureLog(folder)
-            self.log?("start: \(UIDevice.current.model) \(Self.deviceId()) iOS \(UIDevice.current.systemVersion), format \(self.currentFormat.map { "\(Int($0.imageResolution.width))x\(Int($0.imageResolution.height))@\($0.framesPerSecond)" } ?? "?")")
+            self.log?.write("start: \(UIDevice.current.model) \(Self.deviceId()) iOS \(UIDevice.current.systemVersion), format \(self.currentFormat.map { "\(Int($0.imageResolution.width))x\(Int($0.imageResolution.height))@\($0.framesPerSecond)" } ?? "?")")
             self.frameIndex = 0
             self.stillIndex = 0
             self.motion = MotionTracker()
@@ -191,13 +200,20 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             self.depthWriter = s.recordDepth ? DepthStreamWriter(url: folder.appendingPathComponent("stream/depth.bin")) : nil
             self.stillsFile = AppendFile(folder.appendingPathComponent("stills/stills.jsonl"), label: "stills")
             self.stillDepth = DepthStreamWriter(url: folder.appendingPathComponent("stills/depth.bin"))
+            self.smoothDepthWriter = s.recordSmoothedDepth ? DepthStreamWriter(url: folder.appendingPathComponent("stream/depth_smooth.bin")) : nil
+            self.featuresFile = s.recordFeatures ? AppendFile(folder.appendingPathComponent("stream/features.bin"), label: "features") : nil
+            self.featureCount = 0
+            if s.recordIMU {
+                self.imu.start(url: folder.appendingPathComponent("stream/imu.bin"))
+                self.imuOn = true
+            }
             self.writeMeta(final: false)
             self.waitForRoom = s.roomPlan
             self.recording = true
             self.covQ.async { self.coverage.removeAll() }
             // the first hi-res frame after a session start can carry a bad pose (iOS 26.0): take one and discard it
             if s.autoStills { session.captureHighResolutionFrame { _, err in
-                self.q.async { if let err { self.hiResWorks = false; self.log?("hi-res stills unavailable: \(err.localizedDescription); promoting stream frames instead") } }
+                self.q.async { if let err { self.hiResWorks = false; self.log?.write("hi-res stills unavailable: \(err.localizedDescription); promoting stream frames instead") } }
             } }
         }
         if s.roomPlan, RoomRecorder.isSupported {
@@ -207,7 +223,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             room = r
             r.start()
         } else if s.roomPlan {
-            q.async { self.waitForRoom = false; self.log?("RoomPlan not supported on this device") }
+            q.async { self.waitForRoom = false; self.log?.write("RoomPlan not supported on this device") }
         }
         DispatchQueue.main.async { self.state = .recording }
     }
@@ -219,10 +235,10 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
            ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth), !cfg.frameSemantics.contains(.sceneDepth) {
             cfg.frameSemantics.insert(.sceneDepth)
             session.run(cfg)
-            q.async { self.log?("RoomPlan started; re-enabled sceneDepth on its configuration") }
+            q.async { self.log?.write("RoomPlan started; re-enabled sceneDepth on its configuration") }
         }
         if session.delegate !== self {
-            q.async { self.log?("RoomPlan replaced the session delegate; restoring it") }
+            q.async { self.log?.write("RoomPlan replaced the session delegate; restoring it") }
             session.delegate = self
             session.delegateQueue = q
         }
@@ -245,13 +261,17 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             }
             self.framesFile?.close()
             self.depthWriter?.close()
-            self.log?("stop: \(self.frameIndex) frames, \(self.video?.dropped ?? 0) dropped, \(self.depthWriter?.count ?? 0) depth, \(self.stillIndex) stills")
+            self.smoothDepthWriter?.close()
+            self.featuresFile?.close()
+            if self.imuOn { self.log?.write(self.imu.stop()); self.imuOn = false }
+            self.log?.write("feature points logged: \(self.featureCount)")
+            self.log?.write("stop: \(self.frameIndex) frames, \(self.video?.dropped ?? 0) dropped, \(self.depthWriter?.count ?? 0) depth, \(self.stillIndex) stills")
             if let folder, let frame = session?.currentFrame {
                 let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
                 if !meshes.isEmpty {
                     try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mesh"), withIntermediateDirectories: true)
                     if let r = try? MeshExporter.export(anchors: meshes, to: folder.appendingPathComponent("mesh/mesh.ply")) {
-                        self.log?("mesh: \(r.vertices) vertices, \(r.faces) faces")
+                        self.log?.write("mesh: \(r.vertices) vertices, \(r.faces) faces")
                     }
                 }
             }
@@ -261,7 +281,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     if let map, let d = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true) {
                         try? d.write(to: folder.appendingPathComponent("worldmap.arworldmap"))
                     } else if let err {
-                        self.q.async { self.log?("world map: \(err.localizedDescription)") }
+                        self.q.async { self.log?.write("world map: \(err.localizedDescription)") }
                     }
                     group.leave()
                 }
@@ -269,7 +289,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             if let room, let folder {
                 group.enter()
                 room.stop(exportTo: folder.appendingPathComponent("room")) { msg in
-                    self.q.async { self.log?("room: \(msg)") }
+                    self.q.async { self.log?.write("room: \(msg)") }
                     group.leave()
                 }
             }
@@ -278,12 +298,14 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                 self.q.asyncAfter(deadline: .now() + 1.0) {
                     self.stillsFile?.close()
                     self.stillDepth?.close()
-                    if let e = self.video?.error { self.log?("video writer error: \(e.localizedDescription)") }
+                    if let e = self.video?.error { self.log?.write("video writer error: \(e.localizedDescription)") }
                     self.writeMeta(final: true)
                     self.log?.close()
                     self.video = nil
                     self.framesFile = nil
                     self.depthWriter = nil
+                    self.smoothDepthWriter = nil
+                    self.featuresFile = nil
                     self.stillsFile = nil
                     self.stillDepth = nil
                     self.log = nil
@@ -314,7 +336,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             else if dev.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { dev.whiteBalanceMode = .continuousAutoWhiteBalance }
             dev.unlockForConfiguration()
         } catch {
-            q.async { self.log?("camera lock failed: \(error.localizedDescription)") }
+            q.async { self.log?.write("camera lock failed: \(error.localizedDescription)") }
         }
         publish { $0.exposureLocked = exposure }
     }
@@ -346,7 +368,12 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             fpsCounter = (t, 0)
         }
         fpsCounter.n += 1
-        if t - lastIsoT > 1, let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera {
+        if recording, let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera {
+            let g = dev.deviceWhiteBalanceGains
+            camState = (Double(dev.iso), [Double(g.redGain), Double(g.greenGain), Double(g.blueGain)],
+                        Double(dev.lensPosition), Double(dev.exposureTargetOffset))
+            iso = Double(dev.iso)
+        } else if t - lastIsoT > 1, let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera {
             iso = Double(dev.iso)
             lastIsoT = t
         }
@@ -378,9 +405,9 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             do {
                 video = try VideoWriter(url: folder.appendingPathComponent("stream/rgb.mov"), width: w, height: h,
                                         fps: fps, bitsPerPixel: settings.videoQuality.bitsPerPixel)
-                log?("video: \(w)x\(h) @ \(fps) fps, \(settings.videoQuality.rawValue)")
+                log?.write("video: \(w)x\(h) @ \(fps) fps, \(settings.videoQuality.rawValue)")
             } catch {
-                log?("video writer failed: \(error.localizedDescription)")
+                log?.write("video writer failed: \(error.localizedDescription)")
                 return
             }
             startT = t
@@ -389,7 +416,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         }
         guard let video else { return }
         if w != video.width || h != video.height {
-            if !resolutionWarned { log?("stream resolution changed to \(w)x\(h) (was \(video.width)x\(video.height)); frames dropped"); resolutionWarned = true }
+            if !resolutionWarned { log?.write("stream resolution changed to \(w)x\(h) (was \(video.width)x\(video.height)); frames dropped"); resolutionWarned = true }
             return
         }
         guard video.append(frame.capturedImage, time: t) else { return }
@@ -399,15 +426,34 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             dw.write(index: i, t: t, frame: depth)
             lastDepth = (i, t, depth)
         } else if depthWriter != nil && !depthMissingLogged {
-            log?("frame \(i): no sceneDepth")
+            log?.write("frame \(i): no sceneDepth")
             depthMissingLogged = true
+        }
+        var smooth = false
+        if let sw = smoothDepthWriter, let sd = frame.smoothedSceneDepth,
+           let df = DepthFrame(depth: sd.depthMap, confidence: sd.confidenceMap) {
+            sw.write(index: i, t: t, frame: df)
+            smooth = true
+        }
+        var nFeat: Int?
+        if let ff = featuresFile, let fp = frame.rawFeaturePoints {
+            let pts = fp.points
+            var xyz = [Float]()
+            xyz.reserveCapacity(pts.count * 3)
+            for p in pts { xyz.append(p.x); xyz.append(p.y); xyz.append(p.z) }
+            ff.append(FeatureRecord.encode(frame: UInt32(i), t: t, ids: fp.identifiers, xyz: xyz))
+            nFeat = pts.count
+            featureCount += pts.count
         }
         let K = ARRecorder.intrinsics(frame.camera.intrinsics)
         let le = frame.lightEstimate
+        let cs = camState
         let rec = FrameRecord(i: i, t: t, pose: pose, K: K, w: w, h: h, track: track,
-                              exposure: frame.camera.exposureDuration, iso: iso, ev: Double(frame.camera.exposureOffset),
+                              exposure: frame.camera.exposureDuration, iso: cs?.iso ?? iso, ev: Double(frame.camera.exposureOffset),
                               lux: le.map { Double($0.ambientIntensity) }, kelvin: le.map { Double($0.ambientColorTemperature) },
-                              hasDepth: depth != nil && depthWriter != nil, angSpeed: motion.angSpeed, linSpeed: motion.linSpeed)
+                              hasDepth: depth != nil && depthWriter != nil, angSpeed: motion.angSpeed, linSpeed: motion.linSpeed,
+                              wbGains: cs?.wb, lensPosition: cs?.lens, exposureTargetOffset: cs?.eto,
+                              hasSmoothDepth: smooth, features: nFeat)
         framesFile?.append(rec.jsonLine)
 
         if let lp = lastPose { pathLength += pose.distance(to: lp) }
@@ -433,7 +479,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             self.q.async {
                 self.hiResInFlight = false
                 guard self.recording, let frame else {
-                    if let err { self.log?("hi-res still failed: \(err.localizedDescription)") }
+                    if let err { self.log?.write("hi-res still failed: \(err.localizedDescription)") }
                     return
                 }
                 let cam = frame.camera
@@ -468,11 +514,11 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         let accepted = StillEncoder.shared.encodeAsync(buffer, format: fmt, to: url) { [weak self] err in
             guard let self else { return }
             self.q.async {
-                if let err { self.log?("still \(i) encode failed: \(err.localizedDescription)"); return }
+                if let err { self.log?.write("still \(i) encode failed: \(err.localizedDescription)"); return }
                 self.stillsFile?.append(rec.jsonLine)
             }
         }
-        guard accepted else { log?("still skipped: encoder busy"); return }
+        guard accepted else { log?.write("still skipped: encoder busy"); return }
         stillIndex += 1
         if let depth { stillDepth?.write(index: i, t: t, frame: depth) }
         if settings.haptics { DispatchQueue.main.async { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5) } }
@@ -533,7 +579,9 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             let cd = cols.withUnsafeBufferPointer { Data(buffer: $0) }
             let cs = SCNGeometrySource(data: cd, semantic: .color, vectorCount: cols.count, usesFloatComponents: true,
                                        componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
-            let el = SCNGeometryElement(data: nil, primitiveType: .point, primitiveCount: verts.count, bytesPerIndex: 4)
+            let idx = (0..<UInt32(verts.count)).map { $0 }
+            let el = SCNGeometryElement(data: idx.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .point,
+                                        primitiveCount: verts.count, bytesPerIndex: 4)
             el.pointSize = 7
             el.minimumPointScreenSpaceRadius = 2
             el.maximumPointScreenSpaceRadius = 9
@@ -675,16 +723,16 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        q.async { self.log?("session failed: \(error.localizedDescription)") }
+        q.async { self.log?.write("session failed: \(error.localizedDescription)") }
         publish { $0.message = "AR session failed: \(error.localizedDescription)" }
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
-        q.async { self.log?("session interrupted") }
+        q.async { self.log?.write("session interrupted") }
     }
 
     func sessionInterruptionEnded(_ session: ARSession) {
-        q.async { self.log?("session interruption ended") }
+        q.async { self.log?.write("session interruption ended") }
     }
 }
 

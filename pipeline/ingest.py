@@ -78,6 +78,39 @@ def read_depth_bin(p):
     return recs
 
 
+IMU_KINDS = {1: "accel", 2: "gyro", 3: "motion", 4: "mag"}
+
+
+def read_imu_bin(p):
+    """imu.bin -> {kind_name: (t[N], values[N,13])}; tolerant of a truncated tail."""
+    if not p.exists():
+        return {}
+    b = p.read_bytes()
+    n = len(b) // 64
+    rec = np.frombuffer(b[:n * 64], dtype=np.dtype([("kind", "u1"), ("pad", "u1", 3), ("t", "<f8"), ("v", "<f4", 13)]))
+    return {IMU_KINDS.get(int(k), str(k)): (rec["t"][rec["kind"] == k], rec["v"][rec["kind"] == k]) for k in np.unique(rec["kind"])}
+
+
+def read_features_bin(p):
+    """features.bin -> {frame: (t, ids u64[n], xyz f32[n,3])}."""
+    out = {}
+    if not p.exists():
+        return out
+    b = p.read_bytes()
+    o = 0
+    while o + 20 <= len(b):
+        magic, i, t, n = struct.unpack_from("<4sIdI", b, o)
+        if magic != b"FPT1" or o + 20 + n * 20 > len(b):
+            break
+        o += 20
+        ids = np.frombuffer(b, "<u8", n, o)
+        o += n * 8
+        xyz = np.frombuffer(b, "<f4", n * 3, o).reshape(n, 3)
+        o += n * 12
+        out[i] = (t, ids, xyz)
+    return out
+
+
 def pose16(v):
     return np.array(v, dtype=np.float64).reshape(4, 4)
 
@@ -137,8 +170,13 @@ def load_v1(raw):
             views.append(View(name=f"v{vid.stem[-3:]}_{k:06d}.jpg", group="pro-video-" + vid.stem, src=vid, vidx=k, K=None,
                               w=w, h=h, c2w=None, t=k / fps, depth=None, track="normal", speed=(0.0, 0.0)))
     # Rig mode: unposed wide (+ LiDAR) and ultra-wide streams
-    motion = read_jsonl(raw / "rig/motion.jsonl")
-    mt = np.array([m["t"] for m in motion]) if motion else None
+    imu = read_imu_bin(raw / "rig/imu.bin")
+    if "motion" in imu:
+        mt, mv = imu["motion"]
+        motion = [{"g": list(v[4:7])} for v in mv]
+    else:
+        motion = read_jsonl(raw / "rig/motion.jsonl")
+        mt = np.array([m["t"] for m in motion]) if motion else None
     for cam, tag in (("wide", "w"), ("ultrawide", "u")):
         lines = read_jsonl(raw / f"rig/{cam}.jsonl")
         if not lines or not (raw / f"rig/{cam}.mov").exists():
@@ -519,9 +557,12 @@ def align(r, views):
 
 
 def device_to_cv(g):
-    """CoreMotion gravity (device frame: x right, y top, z out of the screen, portrait) -> OpenCV
-    camera frame of the back camera's native landscape image (x = device top, y = device right, z = forward)."""
-    return np.array([g[1], g[0], -g[2]])
+    """CoreMotion vector (device frame: x right, y toward the top, z out of the screen; portrait) ->
+    OpenCV camera frame of the back camera's native image. ARKit defines the camera +x as running
+    "from the front-facing camera toward the Home button" (= device -y), +y up in landscapeRight
+    (= device +x) and +z out of the screen (= device +z); OpenCV flips y and z of that:
+    x_cv = -y_dev, y_cv = -x_dev, z_cv = -z_dev."""
+    return np.array([-g[1], -g[0], -g[2]])
 
 
 def align_unposed(r, views, dataset):

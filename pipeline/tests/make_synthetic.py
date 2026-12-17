@@ -138,7 +138,7 @@ def main():
             cv2.imwrite(str(out / "pro" / f"{i:06d}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 93])
             R = np.array(truth[i]).reshape(4, 4)[:3, :3] @ ingest.FLIP[:3, :3]          # c2w, OpenCV camera axes
             g_cv = R.T @ np.array([0.0, -1.0, 0.0])                                    # gravity (down) in the camera
-            g_dev = [g_cv[1], g_cv[0], -g_cv[2]]
+            g_dev = [-g_cv[1], -g_cv[0], -g_cv[2]]          # inverse of ingest.device_to_cv
             pro_lines.append(json.dumps({"i": i, "file": f"{i:06d}.jpg", "t": f["t"], "w": f["w"], "h": f["h"], "d": True,
                                          "source": "pro", "lens": "wide", "g": g_dev}))
             _, d, c = recs[i]

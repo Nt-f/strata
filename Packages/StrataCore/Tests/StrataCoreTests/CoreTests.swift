@@ -47,6 +47,12 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(obj["track"] as? String, "limited:excessiveMotion")
         XCTAssertTrue(obj["iso"] is NSNull)
         XCTAssertEqual((obj["pose"] as? [Double])?.count, 16)
+        var r2 = r
+        r2.wbGains = [2.1, 1, 1.7]; r2.lensPosition = 0.8; r2.features = 123; r2.hasSmoothDepth = true
+        let o2 = try JSONSerialization.jsonObject(with: Data(r2.jsonLine.utf8)) as! [String: Any]
+        XCTAssertEqual(o2["fp"] as? Int, 123)
+        XCTAssertEqual((o2["wb"] as? [Double])?.count, 3)
+        XCTAssertEqual(o2["ds"] as? Bool, true)
         let s = StillRecord(i: 0, file: "000000.jpg", t: 1, pose: nil, K: nil, w: 8064, h: 6048, track: nil,
                             hasDepth: false, source: "pro", lens: "ultrawide", attitude: [0, 0, 0, 1], gravity: [0, -1, 0])
         XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(s.jsonLine.utf8)))
@@ -92,6 +98,13 @@ final class CoreTests: XCTestCase {
                                           depthF16: DepthRecord.float16(depth), confidence: conf, deflater: StoredDeflate()))
         }
         try bin.write(to: dir.appendingPathComponent("depth.bin"))
+        var imu = Data()
+        imu.append(IMURecord.encode(kind: .accel, t: 5.25, values: [0.1, -0.98, 0.02]))
+        imu.append(IMURecord.encode(kind: .deviceMotion, t: 5.26, values: [0, 0, 0, 1, 0, -1, 0, 0.01, 0.02, 0.03, 0.1, 0.2, 0.3]))
+        XCTAssertEqual(imu.count, 2 * IMURecord.size)
+        try imu.write(to: dir.appendingPathComponent("imu.bin"))
+        let fp = FeatureRecord.encode(frame: 7, t: 9.5, ids: [42, 1 << 40], xyz: [1, 2, 3, -4, -5, -6])
+        try fp.write(to: dir.appendingPathComponent("features.bin"))
         let sink = try FileSink(url: dir.appendingPathComponent("test.zip"))
         let z = ZipWriter(sink: sink)
         try z.add(name: "capture.json", data: Data("{\"format\":\"strata-capture\",\"version\":1}".utf8))

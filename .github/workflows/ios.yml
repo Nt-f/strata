@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: swift test
         working-directory: Packages/StrataCore
         run: swift test
 
   ios:
-    name: iOS build${{ (github.event_name == 'push' || inputs.testflight) && ' + TestFlight' || '' }}
+    name: iOS build (TestFlight when signing secrets are set)
     needs: core
     runs-on: macos-26
     timeout-minutes: 45
@@ -35,7 +35,7 @@ jobs:
       HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
       BUNDLE_ID: ${{ vars.BUNDLE_ID || 'com.ntf.strata' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Select Xcode
         run: |
           X=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
@@ -94,9 +94,18 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
+      - name: Build summary
+        if: always()
+        run: |
+          N=$(grep -cE "^SwiftCompile .*App/Sources/.*\.swift" build.log || true)
+          P=$(grep -cE "^SwiftCompile .*StrataCore/.*\.swift" build.log || true)
+          echo "Compiled Swift files: app $N, StrataCore $P"
+          echo "Compiled Swift files: app $N, StrataCore $P — signing: $HAS_SIGNING" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "warning: " build.log | grep -E "/App/Sources/|/Packages/" | sed -E 's|.*/(App/Sources\|Packages)/|\1/|' | sort -u | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Keep build log
-        if: failure()
-        uses: actions/upload-artifact@v4
+        if: always()
+        uses: actions/upload-artifact@v5
         with:
           name: build-log
           path: build.log

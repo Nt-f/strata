@@ -25,6 +25,13 @@ Guidance while recording:
 - **Loop-closure prompt**, plus storage-left estimate.
 - **Exposure and white balance lock** at the start of recording.
 
+Raw data is logged for later use on the PC:
+
+- IMU at up to 200 Hz in every mode.
+- ARKit's own feature tracks.
+- Per-frame ISO, white-balance gains and lens position.
+- Optionally, ARKit's smoothed depth.
+
 Every capture carries a `log.txt` with diagnostics. Send it back if something misbehaves.
 
 Bundle format: [docs/FORMAT.md](docs/FORMAT.md).
@@ -54,16 +61,17 @@ GitHub Actions builds on macOS runners (Xcode 26, iOS 17+ deployment target):
 
 One-time setup:
 
-1. **App Store Connect › Apps › +**: create the app with bundle ID `com.ntf.strata`. To use another ID, set the repo variable `BUNDLE_ID`. An API key can't create the app record, so this step is manual.
-2. **App Store Connect › Users and Access › Integrations › App Store Connect API**: create a key with the **Admin** role. Cloud-managed distribution signing needs Admin. Download the `.p8` file.
-3. Add the secrets:
+1. **developer.apple.com › Certificates, IDs & Profiles › Identifiers › +**: register an App ID `com.ntf.strata` (explicit). To use another ID, set the repo variable `BUNDLE_ID`. The ID must exist before it appears in step 2.
+2. **App Store Connect › Apps › +**: create the app and pick that bundle ID. An API key can't create the app record, so this step is manual.
+3. **App Store Connect › Users and Access › Integrations › App Store Connect API**: create a key with the **Admin** role. Cloud-managed distribution signing needs Admin. Download the `.p8` file.
+4. Add the secrets:
    ```
    gh secret set ASC_KEY_P8 < AuthKey_XXXXXXXXXX.p8
    gh secret set ASC_KEY_ID        # the 10-character key ID
    gh secret set ASC_ISSUER_ID     # the issuer UUID shown above the keys list
    gh secret set APPLE_TEAM_ID     # Membership details › Team ID
    ```
-4. Push, or run the workflow manually. The build appears in TestFlight after Apple's processing, about 5–15 minutes.
+5. Push, or run the workflow manually. The build appears in TestFlight after Apple's processing, about 5–15 minutes.
 
 Local core tests (Linux/macOS): `cd Packages/StrataCore && swift test`. Or in a container: `podman run --rm -v $PWD:/p -w /p/Packages/StrataCore swift:6.2 swift test`.
 

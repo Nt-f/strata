@@ -39,6 +39,9 @@ struct CaptureSettings: Codable, Equatable {
     var streamFormat: StreamFormat = .uhd4k30
     var videoQuality: VideoQuality = .high
     var recordDepth = true
+    var recordSmoothedDepth = false
+    var recordFeatures = true
+    var recordIMU = true
     var autoStills = true
     var stillStrideCm = 15.0
     var stillStrideDeg = 10.0

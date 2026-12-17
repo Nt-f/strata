@@ -1,6 +1,7 @@
 import ARKit
 import CoreImage
 import Foundation
+import ImageIO
 import Metal
 
 /// Encodes camera pixel buffers (YUV 420) to JPEG/HEIC files without rotating them, so the

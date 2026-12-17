@@ -38,7 +38,10 @@ struct SettingsView: View {
                 ForEach(VideoQuality.allCases) { Text($0.rawValue).tag($0) }
             }
             Toggle("Record LiDAR depth (every frame)", isOn: $settings.s.recordDepth)
-        } header: { Text("AR stream") } footer: { Text("Every camera frame is recorded with its pose; the PC picks the best ones.") }
+            Toggle("Also record smoothed depth", isOn: $settings.s.recordSmoothedDepth)
+            Toggle("Record ARKit feature tracks", isOn: $settings.s.recordFeatures)
+            Toggle("Record IMU (200 Hz)", isOn: $settings.s.recordIMU)
+        } header: { Text("AR stream") } footer: { Text("Every camera frame is recorded with its pose, intrinsics, exposure, ISO, white-balance gains and lens position; the PC picks the best ones. IMU and ARKit's tracked points are logged for bundle adjustment.") }
 
         Section("Full-resolution stills") {
             Toggle("Automatic stills", isOn: $settings.s.autoStills)

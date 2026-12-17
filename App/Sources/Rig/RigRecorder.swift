@@ -1,6 +1,8 @@
 import AVFoundation
 import CoreMotion
 import Foundation
+import ImageIO
+import simd
 import StrataCore
 import UIKit
 
@@ -34,10 +36,10 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
     private var ultraWriter: VideoWriter?
     private var wideJSON: AppendFile?
     private var ultraJSON: AppendFile?
-    private var motionFile: AppendFile?
+    private var armed = false              // capture handlers write only while armed (set/cleared on q)
     private var depthWriter: DepthStreamWriter?
     private var wi = 0, ui = 0
-    private let motion = CMMotionManager()
+    private let imu = IMULogger()
     private var lastPublish = Date.distantPast
 
     // MARK: setup
@@ -60,11 +62,8 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
         defer { session.commitConfiguration() }
         do {
             let wantDepth = lidar != nil && settings.rigRecordDepth
-            for maxW in [1920, 1440, 1280, 640] {
-                try pickFormat(wide, maxWidth: maxW, depth: wantDepth)
-                try pickFormat(ultra, maxWidth: maxW, depth: false)
-                if session.hardwareCost <= 1.0 || maxW == 640 { break }
-            }
+            try pickFormat(wide, maxWidth: 1920, depth: wantDepth)
+            try pickFormat(ultra, maxWidth: 1920, depth: false)
             let wIn = try AVCaptureDeviceInput(device: wide)
             let uIn = try AVCaptureDeviceInput(device: ultra)
             guard session.canAddInput(wIn), session.canAddInput(uIn) else { throw RigError("cannot add camera inputs") }
@@ -92,6 +91,12 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
                 wideOut.setSampleBufferDelegate(self, queue: q)
             }
             ultraOut.setSampleBufferDelegate(self, queue: uq)
+            // hardwareCost is only meaningful once inputs and connections exist: step formats down until it fits
+            for maxW in [1440, 1280, 960, 640] where session.hardwareCost > 1.0 {
+                try pickFormat(wide, maxWidth: maxW, depth: hasDepth)
+                try pickFormat(ultra, maxWidth: maxW, depth: false)
+            }
+            if session.hardwareCost > 1.0 { throw RigError(String(format: "multi-camera hardware cost %.2f > 1 even at 640 px", session.hardwareCost)) }
             configured = true
             let wd = CMVideoFormatDescriptionGetDimensions(wide.activeFormat.formatDescription)
             let ud = CMVideoFormatDescriptionGetDimensions(ultra.activeFormat.formatDescription)
@@ -156,7 +161,7 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
         UIApplication.shared.isIdleTimerDisabled = true
         q.async {
             self.log = CaptureLog(folder)
-            self.log?("rig start: \(self.status), system pressure cost \(self.session.systemPressureCost)")
+            self.log?.write("rig start: \(self.status), system pressure cost \(self.session.systemPressureCost)")
             self.wideJSON = AppendFile(rig.appendingPathComponent("wide.jsonl"), label: "wide")
             self.ultraJSON = AppendFile(rig.appendingPathComponent("ultrawide.jsonl"), label: "ultra")
             self.depthWriter = self.hasDepth ? DepthStreamWriter(url: rig.appendingPathComponent("depth.bin")) : nil
@@ -166,8 +171,8 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             self.writeMeta(final: false)
             self.uq.sync { self.ultraWriter = nil }
             self.wideWriter = nil
-            self.motionFile = AppendFile(rig.appendingPathComponent("motion.jsonl"), label: "motion")   // last: arms the handlers
-            self.startMotion()
+            self.imu.start(url: rig.appendingPathComponent("imu.bin"))
+            self.armed = true                                    // last: arms the capture handlers
             DispatchQueue.main.async { self.recording = true }
         }
     }
@@ -175,11 +180,10 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
     func stop() {
         guard recording else { return }
         recording = false
-        motion.stopDeviceMotionUpdates()
         q.async {
-            // clearing motionFile stops both capture handlers (recordingFlag); uq.sync drains the ultra-wide one
-            let mf = self.motionFile
-            self.motionFile = nil
+            // disarming stops both capture handlers; uq.sync drains the ultra-wide one
+            self.armed = false
+            let imuSummary = self.imu.stop()
             let g = DispatchGroup()
             let uw: VideoWriter? = self.uq.sync { let w = self.ultraWriter; self.ultraWriter = nil; return w }
             for w in [self.wideWriter, uw].compactMap({ $0 }) { g.enter(); w.finish { g.leave() } }
@@ -187,10 +191,10 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             g.notify(queue: self.q) {
                 self.wideJSON?.close()
                 self.ultraJSON?.close()
-                mf?.close()
+                self.log?.write(imuSummary)
                 self.depthWriter?.close()
                 self.writeMeta(final: true)
-                self.log?("rig stop: wide \(self.wi), ultra \(self.ui), depth \(self.depthWriter?.count ?? 0)")
+                self.log?.write("rig stop: wide \(self.wi), ultra \(self.ui), depth \(self.depthWriter?.count ?? 0)")
                 self.log?.close()
                 CaptureStore.shared.refresh()
                 DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
@@ -244,7 +248,7 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
     }
 
     /// Recording flag mirrored for the capture queues (set/cleared with the files).
-    private var recordingFlag: Bool { motionFile != nil }
+    private var recordingFlag: Bool { armed }
 
     private func line(i: Int, t: Double, sb: CMSampleBuffer, w: Int, h: Int, depth: Bool) -> String {
         var s = "{\"i\":\(i),\"t\":\(fmt(t, 6)),\"w\":\(w),\"h\":\(h)"
@@ -272,16 +276,6 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
 
     // MARK: files
 
-    private func startMotion() {
-        guard motion.isDeviceMotionAvailable else { return }
-        motion.deviceMotionUpdateInterval = 0.01
-        motion.startDeviceMotionUpdates(using: .xArbitraryCorrectedZVertical, to: OperationQueue()) { [weak self] m, _ in
-            guard let self, let m else { return }
-            let q = m.attitude.quaternion
-            self.motionFile?.append("{\"t\":\(fmt(m.timestamp, 5)),\"q\":[\(fmt(q.x, 6)),\(fmt(q.y, 6)),\(fmt(q.z, 6)),\(fmt(q.w, 6))],\"g\":[\(fmt(m.gravity.x, 5)),\(fmt(m.gravity.y, 5)),\(fmt(m.gravity.z, 5))],\"rot\":[\(fmt(m.rotationRate.x, 4)),\(fmt(m.rotationRate.y, 4)),\(fmt(m.rotationRate.z, 4))],\"acc\":[\(fmt(m.userAcceleration.x, 4)),\(fmt(m.userAcceleration.y, 4)),\(fmt(m.userAcceleration.z, 4))]}\n")
-        }
-    }
-
     private func writeCalibration(_ rig: URL) {
         var cal: [String: Any] = ["note": "extrinsic: 4x3 column-major matrix from AVCaptureDevice.extrinsicMatrix(from: ultrawide, to: wide); translation in millimetres"]
         if let w = wideDev { cal["wide"] = ["device": w.deviceType.rawValue, "name": w.localizedName] }
@@ -290,7 +284,7 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             let m: [Float] = d.withUnsafeBytes { Array($0.bindMemory(to: Float.self).prefix(12)) }
             cal["extrinsic_ultrawide_to_wide"] = m.map { Double($0) }
         } else {
-            log?("extrinsics unavailable; the PC will estimate the rig")
+            log?.write("extrinsics unavailable; the PC will estimate the rig")
         }
         if let d = try? JSONSerialization.data(withJSONObject: cal, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: rig.appendingPathComponent("calibration.json"))

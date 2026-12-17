@@ -125,19 +125,29 @@ final class AppendFile {
     }
 
     func append(_ d: Data) {
-        q.async {
-            try? self.fh?.write(contentsOf: d)
-            self.bytes += Int64(d.count)
-        }
+        q.async { self.writeOnQueue(d) }
     }
 
     func append(_ s: String) { append(Data(s.utf8)) }
 
-    /// Runs `work` on this file's queue (to keep ordering with appends).
-    func async(_ work: @escaping () -> Void) { q.async(execute: work) }
+    /// Produces data on this file's queue and writes it in the same block, so `close()` (which
+    /// drains the queue) can never run between producing and writing.
+    func appendProduced(_ produce: @escaping () -> Data?) {
+        q.async { if let d = produce() { self.writeOnQueue(d) } }
+    }
+
+    private func writeOnQueue(_ d: Data) {
+        guard !closed else { return }
+        try? fh?.write(contentsOf: d)
+        bytes += Int64(d.count)
+    }
+
+    private var closed = false
 
     func close() {
         q.sync {
+            guard !closed else { return }
+            closed = true
             try? self.fh?.synchronize()
             try? self.fh?.close()
         }
@@ -149,7 +159,7 @@ final class CaptureLog {
     private let file: AppendFile
     private let start = Date()
     init(_ folder: URL) { file = AppendFile(folder.appendingPathComponent("log.txt"), label: "log") }
-    func callAsFunction(_ msg: String) {
+    func write(_ msg: String) {
         let line = String(format: "[%8.3f] ", Date().timeIntervalSince(start)) + msg + "\n"
         file.append(line)
         #if DEBUG

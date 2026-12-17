@@ -90,7 +90,7 @@ struct ProCaptureView: View {
         .onAppear { cam.settings = settings.s; cam.startSession() }
         .onDisappear { cam.stopSession() }
         .sheet(isPresented: $showSettings) {
-            NavigationStack { SettingsView(section: .pro) }
+            NavigationStack { SettingsView(section: .pro) }.environmentObject(settings)
                 .onDisappear { cam.settings = settings.s; cam.configure(lens: cam.lens) }
         }
     }

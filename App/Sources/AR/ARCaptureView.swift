@@ -91,7 +91,7 @@ struct ARCaptureView: View {
         .onAppear { rec.settings = settings.s }
         .onChange(of: settings.s) { _, new in if rec.state == .idle { rec.settings = new } }
         .sheet(isPresented: $showSettings) {
-            NavigationStack { SettingsView(section: .ar) }
+            NavigationStack { SettingsView(section: .ar) }.environmentObject(settings)
                 .onDisappear {
                     rec.settings = settings.s
                     if rec.state == .idle { rec.startPreview() }

@@ -95,10 +95,9 @@ final class DepthStreamWriter {
     func write(index: Int, t: Double, frame: DepthFrame) {
         count += 1
         let deflater = self.deflater
-        file.async { [file] in
-            let rec = DepthRecord.encode(index: UInt32(index), t: t, width: frame.width, height: frame.height,
-                                         depthF16: frame.f16, confidence: frame.confidence, deflater: deflater)
-            file.append(rec)
+        file.appendProduced {
+            DepthRecord.encode(index: UInt32(index), t: t, width: frame.width, height: frame.height,
+                               depthF16: frame.f16, confidence: frame.confidence, deflater: deflater)
         }
     }
 

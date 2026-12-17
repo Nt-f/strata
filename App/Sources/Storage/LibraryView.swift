@@ -66,8 +66,8 @@ struct CaptureDetail: View {
     var body: some View {
         List {
             Section("Summary") {
-                ForEach(summary, id: \.0) { k, v in
-                    HStack { Text(k); Spacer(); Text(v).foregroundStyle(.secondary).monospacedDigit() }
+                ForEach(Array(summary.enumerated()), id: \.offset) { _, kv in
+                    HStack { Text(kv.0); Spacer(); Text(kv.1).foregroundStyle(.secondary).monospacedDigit() }
                 }
             }
             Section {
