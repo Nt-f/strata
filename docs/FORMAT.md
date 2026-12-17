@@ -233,7 +233,7 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 `material.json`:
 ```json
 { "label": "oak floor", "applies_to": "floor|wall|ceiling|object:<asset-id>|",
-  "plane": { "origin": [x,y,z], "normal": [x,y,z], "u": [x,y,z], "size": [0.30, 0.30] },
+  "plane": { "origin": [x,y,z], "normal": [x,y,z], "u": [x,y,z], "size": [0.30, 0.30] },   // origin = CENTRE of the square
   "grain_axis": "u|v|none",                 // wood grain / pattern direction in the plane (u = screen ↔ at tap)
   "repeat_m": [w,h] | null, "torch": { "level": 1.0, "period_frames": 12, "ok": true },
   "exposure_locked": true, "white_balance_locked": true }

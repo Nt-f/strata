@@ -128,7 +128,7 @@ How it works:
 
 1. **Rectify.** Every frame is rectified onto the `material.json` plane at the chosen texel size. Frames are linearised with the inverse sRGB curve, anti-aliased, and saturated pixels are masked. ECC then registers the frames to each other to remove pose jitter.
 2. **Isolate the torch.** Subtracting the torch-off frames from the torch-on frames leaves the torch's light alone.
-3. **Fit the surface.** Each texel gets Lambert + GGX parameters: albedo, normal tilt and roughness, with F0 fixed at 0.04. The global torch intensity and its falloff are fitted at the same time. The fit runs coarse to fine.
+3. **Fit the surface.** Each texel gets Lambert + GGX parameters: albedo, normal tilt and roughness, with F0 fixed at 0.04. The fit runs coarse to fine. The global torch intensity and its falloff are fitted once, at the coarsest level, and then held fixed. If the images will not register (a sample with too little texture), the logged poses are used as they are.
 4. **Tile and orient.** The maps are cropped and made tileable. They are turned so the grain runs along texture X, using `grain_axis` from `material.json` or an estimate from a structure tensor. Thin dark joints are kept: when they repeat regularly, the tile is a whole number of joint spacings.
 5. **Fallback.** Without a working torch (`torch.ok: false`), the albedo is the median of the frames, the normal map is flat and roughness is fixed at 0.5. `mode: "ambient"` in the output marks this case.
 
