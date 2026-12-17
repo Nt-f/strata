@@ -869,7 +869,8 @@ def main():
         cmd = [LICHTFELD, "--headless", "-d", str(dataset), "-o", str(tr), "--export", "ply",
                "-i", str(args.iters), "--max-cap", str(args.max_cap)]
         cmd += [] if pinhole else ["--undistort"]
-        cmd += ["--use-depth-loss"] if depth else []
+        # real LiDAR only: never let the trainer silently fill gaps with monocular (MoGe-2) depth
+        cmd += ["--use-depth-loss", "--no-depth-auto-generate"] if depth else []
         cmd += args.train_args.split()
         log("train:", " ".join(cmd))
         with open(out / "train.log", "w") as lf:

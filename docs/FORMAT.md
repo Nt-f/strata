@@ -162,6 +162,112 @@ pro/imu.bin            IMU, as above
 No ARKit poses: COLMAP solves them; gravity (`g`) fixes the up direction and
 depth fixes the scale.
 
+## Projects (format `strata-project` v1)
+
+A project groups many captures ("assets") of one place under one name. Every asset is a normal
+capture bundle (everything above applies) plus a `project` block in its `capture.json` and, for
+some kinds, one extra JSON file.
+
+```
+<project-id>/                       sanitized name + creation time, e.g. Bedroom_20261217_150412
+  project.json
+  assets/<asset-id>/                one capture bundle per asset (asset-id sanitized, unique)
+```
+
+Display names (anything the user typed) live only inside JSON; folder names are sanitized
+(`[A-Za-z0-9_-]`, everything else → `_`).
+
+### project.json
+
+```json
+{ "format": "strata-project", "version": 1,
+  "id": "Bedroom_20261217_150412", "name": "Bedroom", "created": "2026-12-17T15:04:12Z",
+  "anchor": "room_20261217_150530",            // asset whose world map defines the project frame, or null
+  "assets": [ { "id": "...", "kind": "room|object|fixture|photos|material|reference|rig",
+                "name": "Desk", "created": "...", "relocalized": true } ] }
+```
+
+The app rewrites project.json after every change; per-asset truth is the asset's own
+`capture.json`, so the PC can rebuild the list from the folders if project.json is stale.
+
+### Asset `capture.json` → `project`
+
+```json
+"project": { "id": "Bedroom_20261217_150412", "asset": "desk_20261217_151002", "kind": "object",
+             "name": "Desk", "anchor": "room_20261217_150530",
+             "relocalized": true,                    // session relocalized against the anchor's world map
+             "session_to_project": [16 row-major] | null }
+```
+
+**Project frame** = the ARKit world of the anchor asset (normally the first room scan). Later AR
+assets load the anchor's `worldmap.arworldmap` as their initial world map and do not record until
+ARKit reports `normal` tracking after relocalizing, so their poses are already in the project frame
+(`relocalized: true`, `session_to_project` = identity). If the user skips relocalization the asset
+is recorded in its own session frame (`relocalized: false`, `session_to_project: null`) and the PC
+must register it (e.g. against the anchor's COLMAP model). Treat on-device relocalization as a good
+initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and re-checks others.
+
+### Asset kinds
+
+| kind | contents | extra file |
+|---|---|---|
+| `room` | full AR bundle (stream, depth, stills, mesh, world map) + RoomPlan `room/` | — |
+| `object` | AR bundle at 1440p (lighter) + stills; one tapped object | `object.json` |
+| `fixture` | posed stills only (`stills/`) of one small item (vent, smoke detector, outlet…) | `fixture.json` |
+| `photos` | posed stills only (placement / reference photos) | — |
+| `material` | AR bundle of a flat sample, torch toggled on/off, exposure locked | `material.json` |
+| `reference` | Pro Camera bundle (`pro/`, unposed) | — |
+| `rig` | Rig bundle (`rig/`, unposed) | — |
+
+`object.json`:
+```json
+{ "category": "table", "seed": [x,y,z],                 // tap point (project frame, metres)
+  "box": { "center": [x,y,z], "size": [w,h,d], "yaw": rad, "supportY": y, "points": n } | null,
+  "fit_source": "scene-mesh", "fitted_at": "..." }
+```
+`fixture.json`:
+```json
+{ "category": "smoke detector", "position": [x,y,z], "normal": [x,y,z],   // surface point + outward normal
+  "measure": { "a": [x,y,z], "b": [x,y,z], "length": m } | null, "stills": [0,1,2] }
+```
+`material.json`:
+```json
+{ "label": "oak floor", "applies_to": "floor|wall|ceiling|object:<asset-id>|",
+  "plane": { "origin": [x,y,z], "normal": [x,y,z], "u": [x,y,z], "size": [0.30, 0.30] },
+  "repeat_m": [w,h] | null, "torch": { "level": 1.0, "period_frames": 12, "ok": true },
+  "exposure_locked": true, "white_balance_locked": true }
+```
+In a material asset each `frames.jsonl` line also carries `"torch": 0|1` (the torch state the app
+requested for that frame) and `"torch_level"` (what the device reported, null if unknown); frames in
+the first 3 frames after a toggle are marked `"torch_settling": true`.
+
+### Upright boxes (object.json, room kit)
+
+Gravity-aligned box in the ARKit world (+Y up, metres). `center` is the box centre (not the base),
+`size` = [width along local x, height, depth along local z] with width ≥ depth, and `yaw` (radians,
+in (−π/2, π/2]) is a **right-handed rotation about +Y**: local x = (cos yaw, 0, −sin yaw), local
+z = (sin yaw, 0, cos yaw). In Blender (Z up; ARKit (x, y, z) → Blender (x, −z, y)) this is simply
+`rotation_euler.z = yaw`. `supportY` is the height of the surface the object stands on.
+
+### RoomPlan elements (room/elements.json)
+
+Next to RoomPlan's own `room.json` (Apple's `CapturedRoom` Codable, whose layout may change between
+iOS versions) the app writes a flat, stable list:
+
+```json
+{ "version": 1, "story": 0,
+  "elements": [ { "id": "UUID", "kind": "wall|door|window|opening|floor|object",
+                  "category": "wall|door|window|opening|floor|table|sofa|storage|…",
+                  "attributes": { "isOpen": true } ,               // when known
+                  "parent": "UUID" | null,                       // e.g. window → wall
+                  "transform": [16 row-major, ARKit world],      // element centre + orientation
+                  "dimensions": [x, y, z],                       // metres, in element axes
+                  "polygon": [[x,y,z], …] | [],                  // polygonCorners, element frame
+                  "confidence": "high|medium|low" } ] }
+```
+Walls/doors/windows are planar: `dimensions` = [width, height, 0] in their local x/y; the element
+faces along its local +z.
+
 ## Legacy
 
 `ingest.py` also accepts the previous app's zips (`images/`, `depth/*.png`,

@@ -84,6 +84,97 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    // MARK: box fitting (deterministic synthetic scans)
+
+    struct Scene {
+        var rng = SplitMix(seed: 42)
+        var pts: [Vec3] = []
+        mutating func r(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b, using: &rng) }
+        /// Samples visible faces of an upright box (sides listed as "+x","-x","+z","-z","top").
+        mutating func box(center c: Vec3, size s: (Double, Double, Double), yaw: Double, faces: [String], n: Int = 2500) {
+            let cy = cos(yaw), sy = sin(yaw)
+            for i in 0..<n {
+                let f = faces[i % faces.count]
+                var u = r(-s.0 / 2, s.0 / 2), y = r(-s.1 / 2, s.1 / 2), v = r(-s.2 / 2, s.2 / 2)
+                switch f {
+                case "+x": u = s.0 / 2
+                case "-x": u = -s.0 / 2
+                case "+z": v = s.2 / 2
+                case "-z": v = -s.2 / 2
+                default: y = s.1 / 2
+                }
+                let nz = r(-0.004, 0.004)
+                pts.append(Vec3(c.x + u * cy + v * sy + nz, c.y + y, c.z - u * sy + v * cy + nz))
+            }
+        }
+        mutating func floor(y: Double, around c: Vec3, half: Double, n: Int = 5000) {
+            for _ in 0..<n { pts.append(Vec3(c.x + r(-half, half), y + r(-0.004, 0.004), c.z + r(-half, half))) }
+        }
+    }
+
+    func check(_ b: UprightBox?, size: (Double, Double, Double), center: Vec3, yaw: Double, support: Double,
+               tol: Double = 0.025, file: StaticString = #filePath, line: UInt = #line) {
+        guard let b else { return XCTFail("no fit", file: file, line: line) }
+        XCTAssertEqual(b.supportY, support, accuracy: 0.012, "support", file: file, line: line)
+        XCTAssertEqual(b.size[0], size.0, accuracy: tol, "width", file: file, line: line)
+        XCTAssertEqual(b.size[1], size.1, accuracy: tol, "height", file: file, line: line)
+        XCTAssertEqual(b.size[2], size.2, accuracy: tol, "depth", file: file, line: line)
+        XCTAssertEqual(b.center[0], center.x, accuracy: tol, "cx", file: file, line: line)
+        XCTAssertEqual(b.center[1], center.y, accuracy: tol, "cy", file: file, line: line)
+        XCTAssertEqual(b.center[2], center.z, accuracy: tol, "cz", file: file, line: line)
+        var dy = b.yaw - yaw
+        while dy > .pi / 2 { dy -= .pi }
+        while dy <= -.pi / 2 { dy += .pi }
+        XCTAssertEqual(dy, 0, accuracy: 2 * .pi / 180, "yaw", file: file, line: line)
+    }
+
+    /// Desk seen from two sides only (L-shaped footprint): PCA would tilt to the diagonal.
+    func testBoxFitTwoFaces() {
+        var s = Scene()
+        let c = Vec3(2, -0.625, -1), yaw = 30 * Double.pi / 180
+        s.box(center: c, size: (1.2, 0.75, 0.6), yaw: yaw, faces: ["top", "+x", "+z"])
+        s.floor(y: -1.0, around: c, half: 1.6)
+        let b = BoxFitter.fit(points: s.pts, seed: Vec3(2, -0.4, -1), radius: 1.5)
+        check(b, size: (1.2, 0.75, 0.6), center: c, yaw: yaw, support: -1.0)
+        // yaw sign convention: corner (+x, -y, +z) in world, computed independently
+        let cx = 0.6 * cos(yaw) + 0.3 * sin(yaw), cz = -0.6 * sin(yaw) + 0.3 * cos(yaw)
+        if let b {
+            let k = b.corner(1, -1, 1), k2 = b.corner(-1, -1, -1)
+            // the box is symmetric under yaw ± π: accept either labelling of the same corner pair
+            let d1 = abs(k.x - (c.x + cx)) + abs(k.z - (c.z + cz)), d2 = abs(k2.x - (c.x + cx)) + abs(k2.z - (c.z + cz))
+            XCTAssertLessThan(min(d1, d2), 0.05, "corner")
+        }
+    }
+
+    /// Desk against a wall with a chair nearby: wall removed, chair is a separate component.
+    func testBoxFitWallAndNeighbour() {
+        var s = Scene()
+        let yaw = -20 * Double.pi / 180
+        let c = Vec3(0, 0.375, 0)
+        s.box(center: c, size: (1.4, 0.75, 0.7), yaw: yaw, faces: ["top", "-z", "+x", "-x"])
+        s.floor(y: 0, around: c, half: 1.8)
+        // wall behind the desk (touching its +z face), 3 m wide, 2.5 m tall
+        let wz = 0.35, cyw = cos(yaw), syw = sin(yaw)
+        for _ in 0..<6000 {
+            let u = s.r(-1.6, 1.6), y = s.r(0, 2.5)
+            s.pts.append(Vec3(c.x + u * cyw + wz * syw, y, c.z - u * syw + wz * cyw))
+        }
+        s.box(center: Vec3(c.x - 0.2, 0.45, c.z - 1.0), size: (0.5, 0.9, 0.5), yaw: 0.3, faces: ["top", "+x", "-z"])
+        let b = BoxFitter.fit(points: s.pts, seed: Vec3(c.x, 0.7, c.z), radius: 1.5)
+        check(b, size: (1.4, 0.75, 0.7), center: c, yaw: yaw, support: 0, tol: 0.035)
+    }
+
+    /// Vase on a table: the support must be the table top, not the floor.
+    func testBoxFitOnTable() {
+        var s = Scene()
+        s.box(center: Vec3(0, 0.36, 0), size: (1.2, 0.72, 0.6), yaw: 0, faces: ["top", "+x", "+z", "-x"], n: 6000)
+        s.floor(y: 0, around: Vec3(0, 0, 0), half: 1.5)
+        let v = Vec3(0.2, 0.72 + 0.15, 0.05)
+        s.box(center: v, size: (0.16, 0.3, 0.12), yaw: 0.5, faces: ["top", "+x", "+z", "-x", "-z"], n: 1500)
+        let b = BoxFitter.fit(points: s.pts, seed: Vec3(v.x, v.y + 0.05, v.z), radius: 0.6)
+        check(b, size: (0.16, 0.3, 0.12), center: v, yaw: 0.5, support: 0.72, tol: 0.02)
+    }
+
     /// Writes a zip (with a depth record inside) for the cross-language check in tests/verify_core.py.
     func testZipAndDepthArtifacts() throws {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["STRATA_TEST_OUT"] ?? NSTemporaryDirectory())
