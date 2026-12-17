@@ -138,9 +138,7 @@ struct AssetScreen: View {
                     }
                 }
             }
-            if !photos.isEmpty {
-                Section("Photos") { PhotoStrip(photos: photos, title: name, folder: folder) }
-            }
+            photosSection
             if let r = report {
                 Section("Scan quality") { QualityCard(report: r) }
             }
@@ -205,6 +203,12 @@ struct AssetScreen: View {
             TextField("Name", text: $nameText)
             Button("Save") { onRename?(nameText); dismiss() }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private var photosSection: some View {
+        if !photos.isEmpty {
+            Section("Photos") { PhotoStrip(photos: photos, title: name, folder: folder) }
         }
     }
 

@@ -24,7 +24,7 @@ struct PosedStill {
     }
 
     var transform: simd_float4x4 {
-        let p = pose.map(Float.init)
+        let p: [Float] = pose.map { Float($0) }
         return simd_float4x4(columns: (SIMD4(p[0], p[4], p[8], p[12]), SIMD4(p[1], p[5], p[9], p[13]),
                                        SIMD4(p[2], p[6], p[10], p[14]), SIMD4(p[3], p[7], p[11], p[15])))
     }
@@ -82,45 +82,9 @@ struct PhotoCompareScreen: View {
                     Picker("Layer", selection: $layer) { ForEach(layers) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).padding(.horizontal)
                 }
-                let s = stills[index]
-                GeometryReader { geo in
-                    let landscape = turns % 2 == 0
-                    let aspect = landscape ? CGFloat(s.w) / CGFloat(s.h) : CGFloat(s.h) / CGFloat(s.w)
-                    let box = fit(aspect, in: geo.size)
-                    ZStack {
-                        if let image { Image(uiImage: image).resizable() } else { Color.black; ProgressView() }
-                        CompareSceneView(folder: folder, layer: layer, still: s, pointSize: pointSize)
-                            .opacity(mix)
-                            .allowsHitTesting(false)
-                    }
-                    .frame(width: landscape ? box.width : box.height, height: landscape ? box.height : box.width)
-                    .rotationEffect(.degrees(Double(turns) * 90))
-                    .frame(width: geo.size.width, height: geo.size.height)
-                }
-                VStack(spacing: 8) {
-                    HStack {
-                        Text("Photo").font(.caption)
-                        Slider(value: $mix, in: 0...1)
-                        Text("3D").font(.caption)
-                    }
-                    if layer == .splat {
-                        HStack {
-                            Text("Splat size").font(.caption)
-                            Slider(value: $pointSize, in: 1...14)
-                        }
-                    }
-                    HStack {
-                        Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 36) }
-                            .disabled(index == 0)
-                        Spacer()
-                        Text("Photo \(index + 1) of \(stills.count)").font(.callout.monospacedDigit())
-                        Spacer()
-                        Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 36) }
-                            .disabled(index >= stills.count - 1)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.horizontal)
+                CompareStage(folder: folder, layer: layer, still: stills[index], image: image,
+                             mix: mix, pointSize: pointSize, turns: turns)
+                controls
                 Text("If the 3D sits off the photo the same way everywhere, the camera positions drifted.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
             }
@@ -145,9 +109,31 @@ struct PhotoCompareScreen: View {
         }
     }
 
-    private func fit(_ aspect: CGFloat, in size: CGSize) -> CGSize {
-        size.width / size.height > aspect ? CGSize(width: size.height * aspect, height: size.height)
-                                          : CGSize(width: size.width, height: size.width / aspect)
+    private var controls: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Photo").font(.caption)
+                Slider(value: $mix, in: 0...1)
+                Text("3D").font(.caption)
+            }
+            if layer == .splat {
+                HStack {
+                    Text("Splat size").font(.caption)
+                    Slider(value: $pointSize, in: 1...14)
+                }
+            }
+            HStack {
+                Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 36) }
+                    .disabled(index == 0)
+                Spacer()
+                Text("Photo \(index + 1) of \(stills.count)").font(.callout.monospacedDigit())
+                Spacer()
+                Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 36) }
+                    .disabled(index >= stills.count - 1)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal)
     }
 
     private func step(_ d: Int) {
@@ -163,6 +149,51 @@ struct PhotoCompareScreen: View {
             let i = UIImage(contentsOfFile: u.path)
             DispatchQueue.main.async { if stills.indices.contains(index), stills[index].url == u { image = i } }
         }
+    }
+}
+
+/// The photo with the 3D layer on top, sized to the photo's aspect and turned in 90° steps.
+struct CompareStage: View {
+    let folder: URL
+    let layer: CompareLayer
+    let still: PosedStill
+    let image: UIImage?
+    let mix: Double
+    let pointSize: Double
+    let turns: Int
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = Self.box(still: still, turns: turns, in: geo.size)
+            stack
+                .frame(width: side.width, height: side.height)
+                .rotationEffect(.degrees(Double(turns) * 90))
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private var stack: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable()
+            } else {
+                Color.black
+                ProgressView()
+            }
+            CompareSceneView(folder: folder, layer: layer, still: still, pointSize: pointSize)
+                .opacity(mix)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// Unrotated frame size of the photo so that, after turning, it fits `size`.
+    static func box(still: PosedStill, turns: Int, in size: CGSize) -> CGSize {
+        let w = CGFloat(still.w), h = CGFloat(still.h)
+        let upright = turns % 2 == 1
+        let shownW: CGFloat = upright ? h : w
+        let shownH: CGFloat = upright ? w : h
+        let scale: CGFloat = min(size.width / shownW, size.height / shownH)
+        return CGSize(width: w * scale, height: h * scale)
     }
 }
 

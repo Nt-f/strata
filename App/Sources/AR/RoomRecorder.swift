@@ -41,11 +41,16 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
     /// windows the overlay showed, just without Apple's final clean-up pass (room/source.txt says which).
     func stop(exportTo folder: URL, done: @escaping (String) -> Void) {
         let t0 = Date()
-        let once = NSLock()
-        var called = false
+        // a class, not a captured var: the Task below may not touch a captured mutable var
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            var done: Bool { lock.lock(); defer { lock.unlock() }; return fired }
+            func claim() -> Bool { lock.lock(); defer { lock.unlock() }; let first = !fired; fired = true; return first }
+        }
+        let once = Once()
         let finishOnce: (String) -> Void = { msg in
-            once.lock(); let first = !called; called = true; once.unlock()
-            if first { done(msg) } else { Diagnostics.log("room: late result ignored: \(msg)") }
+            if once.claim() { done(msg) } else { Diagnostics.log("room: late result ignored: \(msg)") }
         }
         func elapsed() -> String { String(format: "%.1f s", Date().timeIntervalSince(t0)) }
         finish = { data, error in
@@ -57,8 +62,7 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
             Task {
                 do {
                     let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
-                    once.lock(); let late = called; once.unlock()
-                    guard !late else { Diagnostics.log("room: RoomBuilder finished after the limit (\(elapsed())); keeping the live model"); return }
+                    guard !once.done else { Diagnostics.log("room: RoomBuilder finished after the limit (\(elapsed())); keeping the live model"); return }
                     try RoomRecorder.write(room, to: folder, source: "RoomBuilder (final, beautified)")
                     finishOnce("exported in \(elapsed()): \(RoomRecorder.summary(room))")
                 } catch {
@@ -67,8 +71,7 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
             }
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + RoomRecorder.buildLimit) {
-            once.lock(); let pending = !called; once.unlock()
-            if pending { finishOnce(self.saveLatest(to: folder, why: "final build took over \(Int(RoomRecorder.buildLimit)) s")) }
+            if !once.done { finishOnce(self.saveLatest(to: folder, why: "final build took over \(Int(RoomRecorder.buildLimit)) s")) }
         }
         // RoomPlan expects its session to be driven from the main thread
         DispatchQueue.main.async { self.session.stop(pauseARSession: false) }

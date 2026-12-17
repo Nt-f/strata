@@ -35,7 +35,7 @@ final class ThumbCache {
             if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
                 let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                              kCGImageSourceCreateThumbnailWithTransform: true,
-                                             kCGImageSourceThumbnailMaxPixelSize: size * UIScreen.main.scale]
+                                             kCGImageSourceThumbnailMaxPixelSize: size * 3]
                 if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) { img = UIImage(cgImage: cg) }
             }
             if let img { self.cache.setObject(img, forKey: url as NSURL) }
