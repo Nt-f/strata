@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: swift test
         working-directory: Packages/StrataCore
         run: swift test
@@ -35,7 +35,7 @@ jobs:
       HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
       BUNDLE_ID: ${{ vars.BUNDLE_ID || 'com.ntf.strata' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: Select Xcode
         run: |
           X=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
@@ -97,15 +97,16 @@ jobs:
       - name: Build summary
         if: always()
         run: |
-          N=$(grep -cE "^SwiftCompile .*App/Sources/.*\.swift" build.log || true)
-          P=$(grep -cE "^SwiftCompile .*StrataCore/.*\.swift" build.log || true)
+          # Xcode batches files per compile command, so count distinct source paths mentioned
+          N=$(grep -oE "App/Sources/[A-Za-z/]+\.swift" build.log | sort -u | wc -l | tr -d ' ')
+          P=$(grep -oE "StrataCore/Sources/StrataCore/[A-Za-z]+\.swift" build.log | sort -u | wc -l | tr -d ' ')
           echo "Compiled Swift files: app $N, StrataCore $P"
           echo "Compiled Swift files: app $N, StrataCore $P — signing: $HAS_SIGNING" >> "$GITHUB_STEP_SUMMARY"
           grep -E "warning: " build.log | grep -E "/App/Sources/|/Packages/" | sed -E 's|.*/(App/Sources\|Packages)/|\1/|' | sort -u | head -40 >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Keep build log
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: build.log
