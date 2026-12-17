@@ -43,10 +43,8 @@ final class DetailedScanModel: ObservableObject {
         let fm = FileManager.default
         try? fm.createDirectory(at: images, withIntermediateDirectories: true)
         try? fm.createDirectory(at: checkpoint, withIntermediateDirectories: true)
-        var cfg = ObjectCaptureSession.Configuration()
-        cfg.checkpointDirectory = checkpoint
-        session.start(imagesDirectory: images, configuration: cfg)
-        Diagnostics.log("detailed scan: started for \(folder.lastPathComponent)")
+        // listen first, then start, then read the current state: a state change between start and the
+        // first subscription would otherwise be missed and the screen would sit on "Starting camera…"
         tasks.append(Task { [weak self] in
             guard let s = self?.session else { return }
             for await st in s.stateUpdates { self?.onState(st) }
@@ -61,14 +59,26 @@ final class DetailedScanModel: ObservableObject {
                 if case .capturing = self?.phase { self?.phase = .passDone }
             }
         })
+        var cfg = ObjectCaptureSession.Configuration()
+        cfg.checkpointDirectory = checkpoint
+        session.start(imagesDirectory: images, configuration: cfg)
+        Diagnostics.log("detailed scan: started for \(folder.lastPathComponent)")
+        onState(session.state)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in if let self { self.shots = self.session.numberOfShotsTaken } }
+            Task { @MainActor in
+                guard let self else { return }
+                self.shots = self.session.numberOfShotsTaken
+                // belt and braces: keep the screen in step with the session even if an update was missed
+                if case .starting = self.phase { self.onState(self.session.state) }
+            }
         }
         let attempt = session
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 12_000_000_000)
-            guard let self, self.session === attempt, case .starting = self.phase else { return }
-            Diagnostics.log("detailed scan: camera didn't start within 12 s")
+            guard let self, self.session === attempt else { return }
+            self.onState(self.session.state)
+            guard case .starting = self.phase else { return }
+            Diagnostics.log("detailed scan: still initializing after 12 s")
             self.phase = .failed("The camera didn't start. Tap Try again.")
         }
     }

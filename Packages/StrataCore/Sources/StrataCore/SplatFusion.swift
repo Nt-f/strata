@@ -17,6 +17,10 @@ public struct SplatFusion {
     public let voxel: Double
     public let maxDepth: Double
     public private(set) var framesAdded = 0
+    /// No new cells past this many (existing ones keep averaging): bounds memory and the PLY size.
+    public var maxCells = Int.max
+    /// Samples dropped because the cap was reached.
+    public private(set) var droppedAtCap = 0
     private var cells: [Int64: Cell] = [:]
 
     public init(voxel: Double = 0.015, maxDepth: Double = 4.0) { self.voxel = voxel; self.maxDepth = maxDepth }
@@ -57,7 +61,9 @@ public struct SplatFusion {
             let px = min(W - 1, max(0, Int(uf / sx))), py = min(H - 1, max(0, Int(vf / sy)))
             let c = color(px, py)
             let k = key(p)
-            var cell = cells[k] ?? Cell()
+            let existing = cells[k]
+            if existing == nil, cells.count >= maxCells { droppedAtCap += 1; return }
+            var cell = existing ?? Cell()
             cell.sx += p.x; cell.sy += p.y; cell.sz += p.z
             cell.r += c.0; cell.g += c.1; cell.b += c.2
             cell.n += 1

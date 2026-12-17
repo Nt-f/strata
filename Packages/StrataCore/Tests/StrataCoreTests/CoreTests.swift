@@ -455,6 +455,11 @@ final class CoreTests: XCTestCase {
         a.add(depth: flat, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1) { _, _ in (0.5, 0.5, 0.5) }
         b.add(depth: flat, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1, upsample: 3) { _, _ in (0.5, 0.5, 0.5) }
         XCTAssertGreaterThan(b.count, a.count * 5)
+        var capped = SplatFusion(voxel: 0.004)
+        capped.maxCells = 100
+        capped.add(depth: flat, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1, upsample: 3) { _, _ in (0.5, 0.5, 0.5) }
+        XCTAssertEqual(capped.count, 100)
+        XCTAssertGreaterThan(capped.droppedAtCap, 0)
         // a step from 1.0 m to 1.5 m between columns 15 and 16: no points at depths in between
         var step = flat
         for y in 0..<h { for x in 0..<16 { step[y * w + x] = 1.0 } }

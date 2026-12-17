@@ -90,8 +90,14 @@ enum SplatPreviewJob {
         out.alwaysCopiesSampleData = false
         reader.add(out)
         guard reader.startReading() else { throw JobError(reader.error?.localizedDescription ?? "Can't read the video") }
-        // 7 mm cells, depth sampled 2×2 per LiDAR pixel with colour from the full-res video (was 12 mm, 1×)
-        var fusion = SplatFusion(voxel: 0.007, maxDepth: 4.5)
+        // depth sampled 2×2 per LiDAR pixel with colour from the full-res video; cells sized to the scan so a
+        // whole room stays within memory (an object or corner gets 6 mm, a big room 11 mm), and capped
+        var lo = [Double](repeating: .infinity, count: 3), hi = [Double](repeating: -.infinity, count: 3)
+        for f in picked { for a in 0..<3 { let c = f.pose[3 + 4 * a]; lo[a] = min(lo[a], c); hi[a] = max(hi[a], c) } }
+        let span = (0..<3).map { hi[$0] - lo[$0] }.max() ?? 0          // camera path extent, metres
+        let voxel = span < 1.5 ? 0.006 : span < 4 ? 0.008 : 0.011
+        var fusion = SplatFusion(voxel: voxel, maxDepth: 4.5)
+        fusion.maxCells = 1_500_000
         var next = 0, offset: Double?
         var used = 0
         while next < times.count, let sb = out.copyNextSampleBuffer() {
@@ -123,6 +129,8 @@ enum SplatPreviewJob {
         let url = output(folder)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try SplatFusion.ply(g).write(to: url)
+        Diagnostics.log(String(format: "splat preview: %d splats, %.0f mm cells, %d frames, %d samples dropped at the cap",
+                               g.count, voxel * 1000, used, fusion.droppedAtCap))
         return "\(g.count) splats from \(used) frames"
     }
 
