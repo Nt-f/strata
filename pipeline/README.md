@@ -31,9 +31,9 @@ Useful options:
 ## Setup on this machine
 
 ```
-VENV=/home/n/Downloads/splat/work/venv          # pycolmap 4.x, opencv, numpy
+VENV=/path/to/venv                                 # pycolmap 4.x, opencv, numpy
 export SSL_CERT_FILE=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem   # vocab-tree download
-export SPLAT_TRANSFORM=/home/n/Downloads/splat/tools/node_modules/.bin/splat-transform
+export SPLAT_TRANSFORM=/path/to/node_modules/.bin/splat-transform
 $VENV/bin/python -I ingest.py capture.zip -o out/room
 ```
 
@@ -47,7 +47,7 @@ Optional: `pip install rawpy` for ProRAW (`.dng`) Pro-mode photos. HEIC is decod
 - `tests/check_synthetic.py`: compares ingest's solve against ground truth. For the unposed case it checks metric scale and gravity.
 - `tests/verify_core.py`: checks that the Swift core's ZIP64 and depth records read back in Python. Run `swift test` with `STRATA_TEST_OUT` set first.
 
-Result on the 11 Forshay library capture: the reference solve is the verified COLMAP re-solve. Your phone's ARKit poses were off by 6.9 cm median (p90 12.9 cm); ingest brings that to 0.9 cm median (p90 2.1 cm).
+Result on a real 245-image library capture: the reference solve is the verified COLMAP re-solve. Your phone's ARKit poses were off by 6.9 cm median (p90 12.9 cm); ingest brings that to 0.9 cm median (p90 2.1 cm).
 
 ## Room kit
 

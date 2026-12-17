@@ -720,12 +720,15 @@ def arkit_cams(views):
 
 
 def find_root(raw):
-    """The capture folder inside an extracted bundle: the shallowest directory holding capture.json
-    (or a legacy sparse/0), ignoring macOS metadata such as __MACOSX and dot-folders."""
+    """The capture folder inside an extracted bundle: the shallowest directory holding project.json,
+    else capture.json (or a legacy sparse/0), ignoring macOS metadata such as __MACOSX and dot-folders."""
     def ok(p):
         return (p / "capture.json").exists() or (p / "sparse/0").exists()
     level = [raw]
     for _ in range(3):
+        for p in level:                       # a project wins over the assets inside it
+            if (p / "project.json").exists():
+                return p
         for p in level:
             if ok(p):
                 return p
@@ -822,6 +825,9 @@ def fetch(capture, out, redo=False):
 
 def run_project(root, out, args):
     """Project mode: every asset by kind, then the room kit (docs/FORMAT.md -> Projects)."""
+    here = str(Path(__file__).resolve().parent)          # sibling modules (kit, material), also under python -I
+    if here not in sys.path:
+        sys.path.insert(0, here)
     pj = json.loads((root / "project.json").read_text())
     assets = []
     for d in sorted((root / "assets").iterdir()) if (root / "assets").exists() else []:
