@@ -23,6 +23,13 @@ final class ARCaptureModel: ObservableObject {
 
     @Published var saved: SavedTake?
     @Published var meshOn = false
+    /// Overhead map of the LiDAR points (and the live room model) in a corner.
+    @Published var mapOn = false
+    @Published var mapExpanded = false
+    /// Spots the scan missed (enclosed holes in the overhead coverage), refreshed every few seconds.
+    @Published var gaps: [CoverageGaps.Gap] = []
+    private var gapsBusy = false
+    private var gapsAt = Date.distantPast
     /// What the user typed as the name (objects, materials). Empty = automatic ("Object 3").
     @Published var typedName = ""
     let anchorName: String?
@@ -88,7 +95,7 @@ final class ARCaptureModel: ObservableObject {
     /// Called by the AR view once it exists: hook up the scene and start the camera.
     func attach(_ v: ARSCNView) {
         rec.view = v
-        for n in [object.node, fixture.node, material.node, overlay.node, markers.node, liveMesh.node] where n.parent == nil {
+        for n in [object.node, fixture.node, material.node, overlay.node, markers.node, liveMesh.node, liveMesh.occluders] where n.parent == nil {
             v.scene.rootNode.addChildNode(n)
         }
         rec.startPreview()
@@ -106,6 +113,41 @@ final class ARCaptureModel: ObservableObject {
         default: break
         }
         liveMesh.update(rec.session?.currentFrame)
+        refreshGaps()
+    }
+
+    /// Recomputes coverage gaps in the background while the map is up or a room is being scanned.
+    func refreshGaps(force: Bool = false) {
+        guard force || ((mapOn || kind == .room) && rec.state == .recording) else { return }
+        guard !gapsBusy, force || Date().timeIntervalSince(gapsAt) > 3 else { return }
+        let xz = liveMesh.points.values.flatMap { $0.map { (Double($0.x), Double($0.z)) } }
+        guard xz.count > 200 else { return }
+        gapsBusy = true
+        gapsAt = Date()
+        DispatchQueue.global(qos: .utility).async {
+            let g = CoverageGaps.find(xz: xz)
+            DispatchQueue.main.async { self.gaps = g; self.gapsBusy = false }
+        }
+    }
+
+    /// One line for the saved card after a room scan.
+    static func gapNote(_ g: [CoverageGaps.Gap]) -> String? {
+        guard !g.isEmpty else { return nil }
+        let area = g.reduce(0) { $0 + $1.area }
+        return String(format: "Gap check: %ld spot%@ not scanned (%.1f m²), red on the map. Scan them in another take if they matter.",
+                      g.count, g.count == 1 ? "" : "s", area)
+    }
+
+    /// Points for the overhead map (flattened, at most ~12k).
+    var mapPoints: [SIMD3<Float>] {
+        let all = liveMesh.points.values
+        let n = all.reduce(0) { $0 + $1.count }
+        let stride = max(1, n / 12000)
+        var out: [SIMD3<Float>] = []
+        out.reserveCapacity(n / stride + 1)
+        var i = 0
+        for ps in all { for p in ps { if i % stride == 0 { out.append(p) }; i += 1 } }
+        return out
     }
 
     func toggleMesh() {
@@ -161,14 +203,35 @@ final class ARCaptureModel: ObservableObject {
             Diagnostics.log("detailed scan: couldn't create the asset folder")
             return nil
         }
+        // Where it sits in the room, for the PC to place the detailed model: the point under the
+        // crosshair and the LiDAR mesh seen so far (both in the project frame when relocalized).
+        let aligned = rec.reloc == .aligned
+        CaptureStore.shared.updateAsset(folder) { $0.relocalized = aligned }
+        var seed: Any = NSNull()
+        if let c = screenCentre, let h = SceneTap.hit(rec.view, at: c) { seed = SceneTap.vec(h.point) }
+        let anchors: [ARMeshAnchor] = (rec.session?.currentFrame?.anchors ?? []).compactMap { $0 as? ARMeshAnchor }
         var meta: [String: Any] = ["name": name, "started": Naming.iso(Date()), "finished": true,
                                    "profile": "object", "capture": "object-capture"]
         CaptureStore.shared.decorate(&meta, folder: folder)
         SceneTap.writeJSON(meta, to: folder.appendingPathComponent("capture.json"))
-        SceneTap.writeJSON(["category": t.isEmpty ? "object" : t.lowercased(), "box": NSNull(), "seed": NSNull(),
+        let placed = !(seed is NSNull) && !anchors.isEmpty
+        SceneTap.writeJSON(["category": t.isEmpty ? "object" : t.lowercased(), "box": NSNull(), "seed": seed,
                             "fit_source": "none", "extract": "object-capture", "fitted_at": Naming.iso(Date()),
-                            "note": "Object Capture only: model in object/model_oc.usdz, its own frame (not placed in the room)"],
+                            "note": placed ? "Object Capture model in object/model_oc.usdz (its own frame); the PC places it using mesh/mesh.ply around seed"
+                                           : "Object Capture only: model in object/model_oc.usdz, its own frame (not placed in the room)"],
                            to: folder.appendingPathComponent("object.json"))
+        if !anchors.isEmpty {
+            let dir = folder.appendingPathComponent("mesh", isDirectory: true)
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let r = try MeshExporter.export(anchors: anchors, to: dir.appendingPathComponent("mesh.ply"))
+                    Diagnostics.log("detailed scan: saved the room mesh around it (\(r.faces) triangles)")
+                } catch {
+                    Diagnostics.log("detailed scan: couldn't save the room mesh: \(error.localizedDescription)")
+                }
+            }
+        }
         rec.pause()
         return (folder, name)
     }
@@ -209,6 +272,15 @@ final class ARCaptureModel: ObservableObject {
     private func finished(_ folder: URL) {
         let name = kind == nil ? "to Library" : (CaptureStore.shared.asset(for: folder)?.name ?? namer.name)
         var take = SavedTake(folder: folder, name: name, warning: rec.hud.message)
+        if kind == .room {
+            let xz = liveMesh.points.values.flatMap { $0.map { (Double($0.x), Double($0.z)) } }
+            let g = xz.count > 200 ? CoverageGaps.find(xz: xz) : []
+            gaps = g
+            if let note = Self.gapNote(g) {
+                take.warning = [take.warning, note].compactMap { $0 }.joined(separator: "\n")
+                Diagnostics.log("room scan gap check: \(g.count) gaps, \(g.map { String(format: "%.2f", $0.area) })")
+            }
+        }
         rec.clearMessage()
         take.checkingQuality = gradesQuality
         saved = take
@@ -296,16 +368,18 @@ struct ARCaptureContent: View {
                     VStack(spacing: 10) {
                         RoundIcon(systemImage: "questionmark") { help = true }
                         RoundIcon(systemImage: "square.grid.3x3", active: m.meshOn) { m.toggleMesh() }
+                        RoundIcon(systemImage: "map", active: m.mapOn) { m.mapOn.toggle() }
                         if rec.hud.room != nil {
                             RoundIcon(systemImage: overlay.visible ? "eye" : "eye.slash", active: overlay.visible) { overlay.visible.toggle() }
                         }
                     }
                 }
-                if kind == .room, recording, overlay.visible {
+                if m.mapOn || (kind == .room && recording && overlay.visible) {
                     HStack {
                         Spacer()
-                        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                            MiniMap(overlay: overlay, camera: rec.session?.currentFrame?.camera.transform)
+                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                            MiniMap(overlay: overlay, camera: rec.session?.currentFrame?.camera.transform,
+                                    points: m.mapPoints, gaps: m.gaps, expanded: $m.mapExpanded)
                         }
                     }
                 }

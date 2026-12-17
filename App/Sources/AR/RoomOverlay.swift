@@ -1,6 +1,7 @@
 import ARKit
 import RoomPlan
 import SceneKit
+import StrataCore
 import SwiftUI
 
 /// Live RoomPlan model drawn in AR (walls, doors, windows, openings as tinted panels; furniture as
@@ -205,22 +206,49 @@ final class RoomOverlay: ObservableObject {
     }
 }
 
-/// Top-down view of the live room model, centred on the camera, north = the camera's facing.
+/// Overhead view centred on the camera, forward = up: LiDAR points coloured by height (dim = floor,
+/// bright = at or above eye level) under the live RoomPlan outlines. Tap to enlarge.
 struct MiniMap: View {
     @ObservedObject var overlay: RoomOverlay
     let camera: simd_float4x4?
+    var points: [SIMD3<Float>] = []
+    /// Enclosed unscanned spots (CoverageGaps, 25 cm cells), drawn in red.
+    var gaps: [CoverageGaps.Gap] = []
+    @Binding var expanded: Bool
     var body: some View {
+        let side: CGFloat = expanded ? 300 : 130
         Canvas { ctx, size in
             guard let cam = camera else { return }
-            let cx = CGFloat(cam.columns.3.x), cz = CGFloat(cam.columns.3.z)
+            let cx = CGFloat(cam.columns.3.x), cz = CGFloat(cam.columns.3.z), cy = cam.columns.3.y
             // heading: camera looks down -z; rotate the map so forward is up
             let f = simd_float3(-cam.columns.2.x, 0, -cam.columns.2.z)
             let yaw = atan2(CGFloat(f.x), CGFloat(-f.z))
-            let scale = min(size.width, size.height) / 9.0          // 9 m across
+            let metres: CGFloat = expanded ? 12 : 9
+            let scale = min(size.width, size.height) / metres
+            let cs = cos(-yaw), sn = sin(-yaw)
             func pt(_ p: CGPoint) -> CGPoint {
                 let dx = p.x - cx, dz = p.y - cz
-                let rx = dx * cos(-yaw) - dz * sin(-yaw), rz = dx * sin(-yaw) + dz * cos(-yaw)
+                let rx = dx * cs - dz * sn, rz = dx * sn + dz * cs
                 return CGPoint(x: size.width / 2 + rx * scale, y: size.height / 2 + rz * scale)
+            }
+            let dot: CGFloat = expanded ? 2 : 1.5
+            for p in points {
+                let q = pt(CGPoint(x: CGFloat(p.x), y: CGFloat(p.z)))
+                guard q.x >= 0, q.y >= 0, q.x <= size.width, q.y <= size.height else { continue }
+                // height relative to the camera: floor (~-1.4 m) dark blue, eye level and up warm
+                let h = Double(max(-1.6, min(0.4, p.y - cy)) + 1.6) / 2.0
+                ctx.fill(Path(CGRect(x: q.x - dot / 2, y: q.y - dot / 2, width: dot, height: dot)),
+                         with: .color(Color(hue: 0.62 - 0.55 * h, saturation: 0.8, brightness: 0.45 + 0.55 * h)))
+            }
+            let half = 0.125
+            for g in gaps {
+                for c in g.cells {
+                    var p = Path()
+                    p.addLines([pt(CGPoint(x: c.0 - half, y: c.1 - half)), pt(CGPoint(x: c.0 + half, y: c.1 - half)),
+                                pt(CGPoint(x: c.0 + half, y: c.1 + half)), pt(CGPoint(x: c.0 - half, y: c.1 + half))])
+                    p.closeSubpath()
+                    ctx.fill(p, with: .color(.red.opacity(0.55)))
+                }
             }
             for b in overlay.boxes {
                 var p = Path()
@@ -240,21 +268,30 @@ struct MiniMap: View {
             me.closeSubpath()
             ctx.fill(me, with: .color(.yellow))
         }
-        .frame(width: 130, height: 130)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+        .frame(width: side, height: side)
+        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.3)))
-        .allowsHitTesting(false)
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } }
+        .accessibilityLabel("Overhead map")
     }
 }
 
-/// Live LiDAR mesh coloured by ARKit classification (room overview without RoomPlan).
+/// Live LiDAR mesh: coloured by ARKit classification when `enabled`; always an invisible depth-only copy
+/// (`occluders`) so overlays and the coloured mesh hide behind real walls and furniture; and a sparse
+/// sample of world points for the overhead map.
 final class LiveMesh {
     let node = SCNNode()
-    var enabled = false { didSet { node.isHidden = !enabled; if !enabled { node.childNodes.forEach { $0.removeFromParentNode() }; versions = [:] } } }
+    let occluders = SCNNode()
+    var enabled = false { didSet { node.isHidden = !enabled } }
+    /// Sparse world points (x, y, z) per mesh anchor, for the overhead map (main thread).
+    private(set) var points: [UUID: [SIMD3<Float>]] = [:]
     private var versions: [UUID: Int] = [:]          // vertex count last built per anchor
     private var busy = false
     private var last = Date.distantPast
     private let q = DispatchQueue(label: "strata.livemesh", qos: .utility)
+
+    init() { node.isHidden = true }
 
     /// Colours (RGBA) by ARMeshClassification raw value; also shown in the legend.
     static let palette: [UInt8: SIMD4<Float>] = [
@@ -268,23 +305,47 @@ final class LiveMesh {
         7: SIMD4(1.00, 0.55, 0.10, 0.50),   // door
     ]
 
+    /// Writes depth only, pushed 3 cm away from the camera so the real surface's own overlays still pass.
+    static let occluderMaterial: SCNMaterial = {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.isDoubleSided = true
+        m.colorBufferWriteMask = []
+        m.writesToDepthBuffer = true
+        m.readsFromDepthBuffer = true
+        m.shaderModifiers = [.geometry: """
+        float4 pv = scn_node.modelViewTransform * _geometry.position;
+        float d = max(length(pv.xyz), 0.05);
+        pv.xyz *= (d + 0.03) / d;
+        _geometry.position = scn_node.inverseModelViewTransform * pv;
+        """]
+        return m
+    }()
+
+    var pointCount: Int { points.values.reduce(0) { $0 + $1.count } }
+
     func update(_ frame: ARFrame?) {
-        guard enabled, !busy, Date().timeIntervalSince(last) > 1.0, let frame else { return }
+        guard !busy, Date().timeIntervalSince(last) > 1.0, let frame else { return }
         last = Date()
         let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
         let todo = anchors.filter { versions[$0.identifier] != $0.geometry.vertices.count }
         guard !todo.isEmpty else { return }
         busy = true
         q.async {
-            var built: [(UUID, SCNNode, Int)] = []
+            var built: [(UUID, LiveMesh.Built, Int)] = []
             for a in todo.prefix(24) {
-                if let n = LiveMesh.node(for: a) { built.append((a.identifier, n, a.geometry.vertices.count)) }
+                if let b = LiveMesh.build(a) { built.append((a.identifier, b, a.geometry.vertices.count)) }
             }
             DispatchQueue.main.async {
-                for (id, n, count) in built {
-                    self.node.childNode(withName: id.uuidString, recursively: false)?.removeFromParentNode()
-                    n.name = id.uuidString
-                    if self.enabled { self.node.addChildNode(n) }
+                for (id, b, count) in built {
+                    let key = id.uuidString
+                    self.node.childNode(withName: key, recursively: false)?.removeFromParentNode()
+                    self.occluders.childNode(withName: key, recursively: false)?.removeFromParentNode()
+                    b.colour.name = key
+                    b.occluder.name = key
+                    self.node.addChildNode(b.colour)
+                    self.occluders.addChildNode(b.occluder)
+                    self.points[id] = b.points
                     self.versions[id] = count
                 }
                 self.busy = false
@@ -292,15 +353,23 @@ final class LiveMesh {
         }
     }
 
-    static func node(for a: ARMeshAnchor) -> SCNNode? {
+    struct Built { let colour: SCNNode; let occluder: SCNNode; let points: [SIMD3<Float>] }
+
+    static func build(_ a: ARMeshAnchor) -> Built? {
         let g = a.geometry
         let vs = g.vertices, fs = g.faces
         guard vs.count > 0, fs.count > 0 else { return nil }
         var verts = [SCNVector3](repeating: SCNVector3(0, 0, 0), count: vs.count)
+        var pts: [SIMD3<Float>] = []
+        let step = max(1, vs.count / 300)
         let vp = vs.buffer.contents() + vs.offset
         for k in 0..<vs.count {
             let p = vp.advanced(by: k * vs.stride).assumingMemoryBound(to: Float.self)
             verts[k] = SCNVector3(p[0], p[1], p[2])
+            if k % step == 0 {
+                let w = a.transform * SIMD4<Float>(p[0], p[1], p[2], 1)
+                pts.append(SIMD3<Float>(w.x, w.y, w.z))
+            }
         }
         var idx = [UInt32](repeating: 0, count: fs.count * 3)
         let fp = fs.buffer.contents()
@@ -315,11 +384,12 @@ final class LiveMesh {
                 for j in 0..<3 { cols[Int(idx[3 * f + j])] = c }
             }
         }
+        let vsrc = SCNGeometrySource(vertices: verts)
         let cs = SCNGeometrySource(data: cols.withUnsafeBufferPointer { Data(buffer: $0) }, semantic: .color, vectorCount: cols.count,
                                    usesFloatComponents: true, componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
         let el = SCNGeometryElement(data: idx.withUnsafeBufferPointer { Data(buffer: $0) }, primitiveType: .triangles,
                                     primitiveCount: fs.count, bytesPerIndex: 4)
-        let geo = SCNGeometry(sources: [SCNGeometrySource(vertices: verts), cs], elements: [el])
+        let geo = SCNGeometry(sources: [vsrc, cs], elements: [el])
         let m = SCNMaterial()
         m.lightingModel = .constant
         m.isDoubleSided = true
@@ -329,7 +399,12 @@ final class LiveMesh {
         let n = SCNNode(geometry: geo)
         n.simdTransform = a.transform
         n.renderingOrder = 5
-        return n
+        let og = SCNGeometry(sources: [vsrc], elements: [el])
+        og.materials = [occluderMaterial]
+        let o = SCNNode(geometry: og)
+        o.simdTransform = a.transform
+        o.renderingOrder = -10
+        return Built(colour: n, occluder: o, points: pts)
     }
 }
 

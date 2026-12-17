@@ -224,10 +224,15 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 { "category": "table", "seed": [x,y,z],                 // tap point (project frame, metres)
   "box": { "center": [x,y,z], "size": [w,h,d], "yaw": rad, "supportY": y, "points": n } | null,
   "fit_source": "none" | "user-confirmed" | "scene-mesh", "fitted_at": "...",
-  "extract": "later" | "object-capture",   // object-capture (default object flow from build 130): no LiDAR
-                               // take; object/oc_images + object/model_oc.usdz only, not placed in the room          // app ≥ build 125: object scans are plain LiDAR scans; box is null and the
-                               // object is extracted later from mesh/mesh.ply + the stream around "seed"
-                               // (the point under the crosshair when Start was pressed; may be null)
+  "extract": "later" | "object-capture",
+                    // "later" (app >= build 125, quick LiDAR scan): box null; the PC (kit.py -> objects.py)
+                    //   cuts the object out of mesh/mesh.ply around "seed" (support plane and room walls
+                    //   dropped, connected surface from the seed) and fits the upright box
+                    // "object-capture" (default from build 130): object/oc_images + object/model_oc.usdz;
+                    //   from build 134 also "seed" + mesh/mesh.ply (LiDAR mesh seen before the detailed
+                    //   scan), so the PC cuts out the object as above and registers the detailed model onto
+                    //   it (yaw + translation; both metric, gravity up) -> kit objects/<id>/detail.obj
+                    // "seed": crosshair point when Start was pressed (project frame); may be null
   "scan": { "triangles": n, "vertices": n, "triangles_in": n, "support_dropped": n,
             "frame": "object CAD frame (Z up), millimetres", "files": ["object/scan_mm.ply", ...] } }
 ```
@@ -297,4 +302,5 @@ regenerated (delete it and run the job again). The PC pipeline ignores all of it
 | `object/scan_mm.ply`, `scan_mm.stl`, `scan.obj`, `scan.usdz` | object scan finish | the object's own LiDAR mesh (see `object.json` → `scan`) |
 | `object/model_oc.usdz`, `model_oc.json` | Object Capture job | textured photogrammetry model from `stills/` (reduced detail, Object Capture's own frame, metric when the stills carry LiDAR depth) |
 | `ondevice/material/{albedo,roughness,normal}.png`, `preview.json` | material preview job | 512² quick fit of the sample square: median albedo (sRGB), highlight-ratio roughness, luminance-gradient normal (OpenGL convention, +Y up). Preview only; `material.py` is the real fit |
+| `ondevice/material/{albedo,normal}_sharp.png`, `look.json` | material preview panel | the most detailed single view's maps, and the look chosen on the phone: `{"source": "blend"|"sharp", "rotation": deg, "tileCm": cm, "light": x, "shine": bool, "bumps": bool}`. `kit.py` carries it as the material's `look` (`rotation_deg`, `scale` = tileCm / measured sample size); the kit's `size_m` is scaled by it (`size_m_measured` keeps the original), `blender_build.py` turns the texture by `rotation_deg`, and phone maps follow `source`/`shine`/`bumps` |
 | `ondevice/splat/preview.ply` | splat preview job | standard 3DGS binary PLY (x y z nx ny nz f_dc_0-2 opacity scale_0-2 rot_0-3; SH degree 0), ARKit world metres: LiDAR depth of ~240 tracked frames fused in a 1.2 cm voxel hash with video colour. Unoptimised; usable as a dense initialisation |

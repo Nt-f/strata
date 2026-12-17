@@ -339,6 +339,32 @@ def collect_photos(a, kit, rel_kit, warnings, dest_rel=None):
 
 # ---------------------------------------------------------------- materials
 
+def phone_look(a, mj):
+    """The phone preview's choices (ondevice/material/look.json, app build 129+): tile size, turn,
+    texture source, shine/bumps. Returns {} when absent. scale = chosen tile / measured sample size."""
+    d = a["dir"] / "ondevice" / "material"
+    if not (d / "look.json").exists():
+        return {}
+    try:
+        lk = jload(d / "look.json")
+    except Exception:
+        return {}
+    sample = None
+    if (d / "preview.json").exists():
+        try:
+            sample = float(jload(d / "preview.json").get("size_m") or 0) or None
+        except Exception:
+            sample = None
+    if sample is None and (mj.get("plane") or {}).get("size"):
+        sample = float(mj["plane"]["size"][0])
+    tile_m = float(lk.get("tileCm", 0)) / 100 if lk.get("tileCm") else None
+    scale = tile_m / sample if tile_m and sample else 1.0
+    if abs(scale - 1) < 0.02:
+        scale = 1.0
+    return {"rotation_deg": float(lk.get("rotation", 0.0)), "scale": scale, "tile_m": tile_m, "sample_m": sample,
+            "source": lk.get("source", "blend"), "shine": bool(lk.get("shine", True)), "bumps": bool(lk.get("bumps", True))}
+
+
 def material_entry(a, kit, ingest_out, warnings):
     mj = {}
     if (a["dir"] / "material.json").exists():
@@ -348,6 +374,9 @@ def material_entry(a, kit, ingest_out, warnings):
     ent = {"asset": a["id"], "name": a["name"], "label": mj.get("label") or a["name"],
            "applies_to": mj.get("applies_to") or "", "plane": mj.get("plane"), "repeat_m": mj.get("repeat_m"),
            "fitted": False, "maps": {}, "size_m": None, "raw": "assets/%s" % a["id"]}
+    look = phone_look(a, mj)
+    if look:
+        ent["look"] = look
     fit = Path(ingest_out) / a["id"] / "material" if ingest_out else None
     if fit and fit.is_dir():
         dest = kit / "materials" / a["id"]
@@ -379,19 +408,32 @@ def material_entry(a, kit, ingest_out, warnings):
         if (phone / "albedo.png").exists():
             # the phone's quick preview fit: better than nothing until material.py has run
             dest = kit / "materials" / a["id"]
+            sharp = look.get("source") == "sharp"
             for nm in ("albedo", "roughness", "normal"):
+                if (nm == "roughness" and not look.get("shine", True)) or (nm == "normal" and not look.get("bumps", True)):
+                    continue
                 p = phone / (nm + ".png")
+                if sharp and nm in ("albedo", "normal") and (phone / (nm + "_sharp.png")).exists():
+                    p = phone / (nm + "_sharp.png")
                 if p.exists():
                     link_or_copy(p, dest / p.name)
                     ent["maps"][nm] = "materials/%s/%s" % (a["id"], p.name)
             sz = (mj.get("plane") or {}).get("size")
+            if look.get("source"):
+                ent["fit_info"] = {"phone_texture": look["source"]}
             ent["size_m"] = [float(v) for v in sz] if sz else None
             ent["fitted"] = True
-            ent["fit_info"] = {"source": "phone preview (ondevice/material)"}
+            ent["fit_info"] = dict(ent.get("fit_info") or {}, source="phone preview (ondevice/material)")
             warnings.append("%s: using the phone's preview maps; run ingest for the full fit" % a["id"])
         else:
             warnings.append("%s: material not fitted yet (%s); using raw sample" % (
                 a["id"], "no %s" % fit if fit else "no --ingest-out"))
+    if look and ent.get("size_m") and look["scale"] != 1.0:
+        # the user set a different real tile size on the phone than the sample measured: trust them
+        ent["size_m_measured"] = ent["size_m"]
+        ent["size_m"] = [v * look["scale"] for v in ent["size_m"]]
+        warnings.append("%s: tile size scaled x%.2f from the phone preview setting (%.0f cm)"
+                        % (a["id"], look["scale"], (look.get("tile_m") or 0) * 100))
     return ent
 
 
@@ -436,6 +478,25 @@ def build_object(a, kit, warnings, photos_out):
            "scan_stl": None, "scan_ply": None, "photos": "objects/%s/photos.json" % a["id"]}
     if not a["relocalized"]:
         warnings.append("%s: object not relocalized into the project frame; not placed" % a["id"])
+    mesh_path = d / "mesh" / "mesh.ply"
+    cluster = None
+    if not box and oj.get("seed") and mesh_path.exists():
+        # the phone only saved where it was aimed: cut the object out of the scene mesh around that point
+        try:
+            import objects as objx
+            V, F = read_ply(mesh_path)
+            box, idx, st = objx.extract(V, F, oj["seed"])
+            cluster = objx.surface_points(V, F)[idx]
+            ent["box"] = box
+            ent["fit_source"] = "pc-extracted"
+            ent["extract_stats"] = st
+            ent["place"] = a["relocalized"]
+        except Exception as ex:
+            warnings.append("%s: couldn't cut the object out of the scan around the seed: %s" % (a["id"], ex))
+    if box and mesh_path.exists() and (d / "object" / "model_oc.usdz").exists():
+        # a detailed (Object Capture) model and a scan of the same object: put the model where the scan is
+        link_or_copy(d / "object" / "model_oc.usdz", od / "reference_oc.usdz")
+        box = place_detailed(a, d, od, box, cluster, ent, warnings) or box
     if not box:
         if oj.get("extract") == "object-capture":
             warnings.append("%s: Object Capture only (detailed model in its own frame%s); not placed in the room"
@@ -483,7 +544,7 @@ def build_object(a, kit, warnings, photos_out):
         else:
             warnings.append("%s: no mesh/mesh.ply" % a["id"])
     if (d / "object" / "model_oc.usdz").exists():
-        # Object Capture model from the phone: a textured reference (its own frame, not placed)
+        # Object Capture model from the phone: a textured reference in its own frame
         link_or_copy(d / "object" / "model_oc.usdz", od / "reference_oc.usdz")
         ent["reference_model"] = "objects/%s/reference_oc.usdz" % a["id"]
     ph = collect_photos(a, kit, None, warnings, dest_rel="objects/%s/photos" % a["id"])
@@ -500,6 +561,51 @@ def build_object(a, kit, warnings, photos_out):
             ent["model"] = "objects/%s/model.%s" % (a["id"], ext)
             break
     return ent
+
+
+def place_detailed(a, d, od, box, cluster, ent, warnings):
+    """Registers the Object Capture model onto the scanned object (yaw + translation; both are metric and
+    gravity-up) and writes it into the object CAD frame as detail.obj (+ .mtl, textures; millimetres).
+    blender_build imports it textured when no hand-made model.* exists. Returns the refined box or None."""
+    try:
+        import objects as objx
+        V, F = read_ply(d / "mesh" / "mesh.ply")
+        if cluster is None:
+            # points of the scene mesh inside the phone's box
+            P = objx.surface_points(V, F)
+            M = world_to_cad(box)
+            L = P @ M[:3, :3].T + M[:3, 3]
+            w, h, dd = box["size"]
+            inside = (np.abs(L[:, 0]) <= w / 2 + 0.03) & (np.abs(L[:, 1]) <= dd / 2 + 0.03) & (L[:, 2] > 0.03) & (L[:, 2] <= h + 0.03)
+            cluster = P[inside]
+        if len(cluster) < 50:
+            warnings.append("%s: too little of the object in the scan to place the detailed model" % a["id"])
+            return None
+        tmp = od / "oc"
+        obj = objx.usdz_to_obj(od / "reference_oc.usdz", tmp / "model_oc.obj")
+        MV, MF = objx.read_obj(obj)
+        support = box.get("supportY", box["center"][1] - box["size"][1] / 2)
+        T, rs = objx.register(objx.surface_points(MV, MF), cluster, support)
+        ent["detail_registration"] = rs
+        if rs["inliers_3cm"] < 0.4:
+            warnings.append("%s: detailed model didn't match the scan well (%.0f%% within 3 cm); not placed"
+                            % (a["id"], rs["inliers_3cm"] * 100))
+            return None
+        placed = MV @ T[:3, :3].T + T[:3, 3]
+        nb = objx.box_from_points(placed, support)
+        Mc = world_to_cad(nb)
+        S = np.diag([1000.0, 1000.0, 1000.0, 1.0]) @ Mc @ T          # model -> CAD frame, mm
+        objx.write_obj_transformed(obj, od / "detail.obj", S)
+        for f in tmp.iterdir():                                       # .mtl + textures beside detail.obj
+            if f.suffix.lower() != ".obj":
+                link_or_copy(f, od / f.name)
+        ent["detail_model"] = "objects/%s/detail.obj" % a["id"]
+        ent["box"] = nb
+        ent["fit_source"] = (ent.get("fit_source") or "scene-mesh") + "+object-capture"
+        return nb
+    except Exception as ex:
+        warnings.append("%s: couldn't place the detailed model: %s" % (a["id"], ex))
+        return None
 
 
 # ---------------------------------------------------------------- main

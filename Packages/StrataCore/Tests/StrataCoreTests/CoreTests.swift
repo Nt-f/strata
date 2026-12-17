@@ -491,4 +491,27 @@ final class CoreTests: XCTestCase {
             try ply.write(to: URL(fileURLWithPath: out).appendingPathComponent("splat_preview.ply"))
         }
     }
+
+    func testCoverageGaps() {
+        // a 4 x 3 m floor sampled every 5 cm, with a 0.6 x 0.6 m hole at (1, 1) and a bite out of the edge
+        var pts: [(Double, Double)] = []
+        for i in 0..<80 { for k in 0..<60 {
+            let x = Double(i) * 0.05, z = Double(k) * 0.05
+            if abs(x - 1.0) < 0.3 && abs(z - 1.0) < 0.3 { continue }       // the missed spot
+            if x > 3.4 && z > 2.4 { continue }                               // open to the outside: not a gap
+            pts.append((x, z))
+        } }
+        let gaps = CoverageGaps.find(xz: pts)
+        XCTAssertEqual(gaps.count, 1, "\(gaps.map { ($0.center, $0.area) })")
+        if let g = gaps.first {
+            XCTAssertEqual(g.center.0, 1.0, accuracy: 0.15)
+            XCTAssertEqual(g.center.1, 1.0, accuracy: 0.15)
+            XCTAssertEqual(g.area, 0.36, accuracy: 0.2)
+        }
+        // fully covered: nothing
+        var full: [(Double, Double)] = []
+        for i in 0..<40 { for k in 0..<40 { full.append((Double(i) * 0.05, Double(k) * 0.05)) } }
+        XCTAssertTrue(CoverageGaps.find(xz: full).isEmpty)
+        XCTAssertTrue(CoverageGaps.find(xz: []).isEmpty)
+    }
 }

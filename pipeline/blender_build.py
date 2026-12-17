@@ -406,6 +406,31 @@ def import_model(path, box):
     return bm, s, None
 
 
+def import_detail(path, o, box, col, props):
+    """detail.obj (object CAD frame, mm, with .mtl + textures) as one textured object at the box."""
+    before = set(bpy.data.objects)
+    bpy.ops.wm.obj_import(filepath=str(path), forward_axis="Y", up_axis="Z")
+    new = [x for x in bpy.data.objects if x not in before and x.type == "MESH"]
+    if not new:
+        raise ValueError("detail.obj has no mesh")
+    if len(new) > 1:
+        bpy.ops.object.select_all(action="DESELECT")
+        for x in new:
+            x.select_set(True)
+        bpy.context.view_layer.objects.active = new[0]
+        bpy.ops.object.join()
+    ob = new[0]
+    ob.name = o.get("name") or o["asset"]
+    ob.matrix_world = box_matrix(box) @ Matrix.Scale(0.001, 4) @ ob.matrix_world
+    for c in list(ob.users_collection):
+        c.objects.unlink(ob)
+    col.objects.link(ob)
+    props = dict(props, source="object-capture", model=path.name)
+    for k, v in props.items():
+        ob[k] = v
+    return ob
+
+
 def build_objects(kit, kit_dir, cols):
     placed = {}
     for o in kit.get("objects", []):
@@ -415,6 +440,14 @@ def build_objects(kit, kit_dir, cols):
         od = kit_dir / "objects" / o["asset"]
         model = next((od / ("model." + e) for e in ("3mf", "stl", "obj", "glb", "gltf", "ply") if (od / ("model." + e)).exists()), None)
         props = {"strata_asset": o["asset"], "category": o.get("category") or "", "source": "placeholder"}
+        detail = od / "detail.obj"
+        if model is None and detail.exists():
+            # Object Capture model registered onto the scan by kit.py: keep its own textures
+            try:
+                placed[o["asset"]] = import_detail(detail, o, box, cols["Objects"], props)
+                continue
+            except Exception as ex:
+                log("detailed model import failed for %s: %s" % (o["asset"], ex))
         bm, names = None, None
         if model is not None:
             try:
@@ -494,6 +527,11 @@ def fitted_material(ent, kit_dir):
     mp = nt.nodes.new("ShaderNodeMapping")
     # strata_uv is in metres with U along each part's grain; one texture tile = size_m (grain along X)
     sock(mp.inputs, "Scale").default_value = (1.0 / size[0], 1.0 / size[1], 1.0)
+    # extra turn of the pattern chosen in the phone's material preview (look.json "rotation")
+    turn = float((ent.get("look") or {}).get("rotation_deg") or 0.0)
+    if turn:
+        sock(mp.inputs, "Rotation").default_value = (0.0, 0.0, math.radians(turn))
+        m["turn_deg"] = turn
     nt.links.new(sock(uvn.outputs, "UV"), sock(mp.inputs, "Vector"))
     m["size_m"] = list(size)
     m["fitted"] = True
