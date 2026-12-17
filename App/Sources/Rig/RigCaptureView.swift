@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct RigCaptureView: View {
@@ -9,7 +10,7 @@ struct RigCaptureView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            CameraPreview(session: rig.session).ignoresSafeArea()
+            RigPreview(rig: rig).ignoresSafeArea()
             VStack(spacing: 8) {
                 HStack {
                     if rig.recording {
@@ -55,4 +56,16 @@ struct RigCaptureView: View {
         .onAppear { rig.settings = settings.s; rig.startPreview() }
         .onDisappear { rig.stopPreview() }
     }
+}
+
+/// Preview for the multi-cam session: the layer gets its connection from RigRecorder (wide camera).
+struct RigPreview: UIViewRepresentable {
+    let rig: RigRecorder
+    func makeUIView(context: Context) -> CameraPreview.PreviewView {
+        let v = CameraPreview.PreviewView()
+        v.preview.videoGravity = .resizeAspect
+        rig.previewLayer = v.preview
+        return v
+    }
+    func updateUIView(_ v: CameraPreview.PreviewView, context: Context) {}
 }

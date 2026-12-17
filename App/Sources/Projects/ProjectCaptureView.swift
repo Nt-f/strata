@@ -91,6 +91,7 @@ struct ProjectARView: View {
     @StateObject private var object = ObjectTool()
     @StateObject private var fixture = FixtureTool()
     @StateObject private var material = MaterialTool()
+    @StateObject private var overlay = RoomOverlay()
     @State private var anchorName: String?
     @State private var customCategory = ""
     @State private var lastSaved: String?
@@ -120,9 +121,16 @@ struct ProjectARView: View {
                 .onTapGesture(coordinateSpace: .local) { p in tapped(p) }
             VStack(spacing: 8) {
                 topBar
-                FlowChips(items: chips)
+                HStack(alignment: .top) {
+                    FlowChips(items: chips)
+                    ARSideHUD(rec: rec, overlay: overlay, legendKind: kind.rawValue)
+                }
                 relocBanner
                 Spacer()
+                if rec.state == .finishing {
+                    HStack(spacing: 8) { ProgressView().tint(.white); Text(rec.hud.saving ?? "Saving…").font(.callout.bold()) }
+                        .padding(10).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                }
                 toolPanel
                 bottomBar
             }

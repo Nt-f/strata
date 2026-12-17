@@ -22,6 +22,10 @@ struct SettingsView: View {
                     LabeledContent("RoomPlan", value: RoomRecorder.isSupported ? "yes" : "no")
                     Button("Reset all settings") { settings.s = CaptureSettings() }
                 }
+                Section("Diagnostics") {
+                    NavigationLink("View diagnostics log") { DiagnosticsView() }
+                    ShareLink("Share diagnostics log", item: Diagnostics.url)
+                }
             }
         }
         .navigationTitle("Settings")
@@ -89,5 +93,18 @@ struct SettingsView: View {
                 Stepper(String(format: "or every %.1f s", settings.s.proIntervalSeconds), value: $settings.s.proIntervalSeconds, in: 0.5...10, step: 0.5)
             }
         }
+    }
+}
+
+struct DiagnosticsView: View {
+    @State private var text = ""
+    var body: some View {
+        ScrollView {
+            Text(text).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+        .navigationTitle("Diagnostics")
+        .onAppear { text = Diagnostics.text() }
+        .toolbar { ShareLink(item: Diagnostics.url) }
     }
 }

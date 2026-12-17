@@ -65,6 +65,7 @@ struct ARViewContainer: UIViewRepresentable {
 struct ARCaptureView: View {
     @EnvironmentObject var settings: SettingsStore
     @StateObject private var rec = ARRecorder()
+    @StateObject private var overlay = RoomOverlay()
     @State private var name = ""
     @State private var showSettings = false
 
@@ -77,8 +78,15 @@ struct ARCaptureView: View {
             }
             VStack(spacing: 8) {
                 topBar
-                chips
+                HStack(alignment: .top) {
+                    chips
+                    ARSideHUD(rec: rec, overlay: overlay)
+                }
                 Spacer()
+                if rec.state == .finishing {
+                    HStack(spacing: 8) { ProgressView().tint(.white); Text(rec.hud.saving ?? "Saving…").font(.callout.bold()) }
+                        .padding(10).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                }
                 if let m = rec.hud.message {
                     Text(m).font(.footnote).padding(8).background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                         .onTapGesture { rec.clearMessage() }

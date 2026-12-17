@@ -116,6 +116,9 @@ final class TransferServer: ObservableObject {
             let d = (try? JSONSerialization.data(withJSONObject: list)) ?? Data("[]".utf8)
             return send(c, 200, "application/json", d)
         }
+        if path == "/api/diag" {
+            return send(c, 200, "text/plain; charset=utf-8", Data(Diagnostics.text().utf8))
+        }
         if path == "/api/projects" {
             let list: [[String: Any]] = projects.map { ["id": $0.lastPathComponent, "name": ProjectItem(url: $0).name,
                                                         "bytes": CaptureStore.folderSize($0)] }

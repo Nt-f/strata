@@ -28,7 +28,12 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
     private let depthOut = AVCaptureDepthDataOutput()
     private var sync: AVCaptureDataOutputSynchronizer?
     private var configured = false
+    @Published private(set) var ready = false          // main-thread mirror of `configured`
     private var hasDepth = false
+    /// The viewfinder. A multi-cam session never connects a preview layer by itself.
+    weak var previewLayer: AVCaptureVideoPreviewLayer?
+    private var previewConnected = false
+    private var wideInput: AVCaptureDeviceInput?
 
     private var folder: URL?
     private var log: CaptureLog?
@@ -49,13 +54,38 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
         q.async { self.buildSession() }
     }
 
+    /// Picks a (wide-ish, ultra-wide) pair that the device lists as a supported multi-cam set,
+    /// preferring the LiDAR depth camera as the "wide" side.
+    private func pickDevices() -> (wide: AVCaptureDevice, ultra: AVCaptureDevice)? {
+        let ds = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInLiDARDepthCamera, .builtInWideAngleCamera, .builtInUltraWideCamera],
+                                                  mediaType: .video, position: .back)
+        let sets = ds.supportedMultiCamDeviceSets
+        var desc: [String] = []
+        for set in sets {
+            let names: [String] = set.map { $0.deviceType.rawValue }.sorted()
+            desc.append("[" + names.joined(separator: ", ") + "]")
+        }
+        Diagnostics.log("rig: multi-cam sets: " + desc.joined(separator: " "))
+        for wideType in [AVCaptureDevice.DeviceType.builtInLiDARDepthCamera, .builtInWideAngleCamera] {
+            for set in sets {
+                if let w = set.first(where: { $0.deviceType == wideType }),
+                   let u = set.first(where: { $0.deviceType == .builtInUltraWideCamera }) {
+                    return (w, u)
+                }
+            }
+        }
+        return nil
+    }
+
     private func buildSession() {
-        let lidar = AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back)
-        guard let wide = lidar ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              let ultra = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) else {
-            post(status: "Needs wide + ultra-wide cameras")
+        guard let pair = pickDevices() else {
+            post(status: "This device has no supported wide + ultra-wide multi-camera pair")
+            Diagnostics.log("rig: no supported wide+ultra pair")
             return
         }
+        let wide = pair.wide, ultra = pair.ultra
+        let lidar: AVCaptureDevice? = wide.deviceType == .builtInLiDARDepthCamera ? wide : nil
+        Diagnostics.log("rig: using \(wide.deviceType.rawValue) + \(ultra.deviceType.rawValue)")
         wideDev = wide
         ultraDev = ultra
         session.beginConfiguration()
@@ -77,6 +107,8 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             }
             try connect(wIn, wide, .video, to: wideOut)
             try connect(uIn, ultra, .video, to: ultraOut)
+            wideInput = wIn
+            connectPreview(wIn, wide)
             hasDepth = false
             if wantDepth, session.canAddOutput(depthOut) {
                 session.addOutputWithNoConnections(depthOut)
@@ -98,19 +130,32 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             }
             if session.hardwareCost > 1.0 { throw RigError(String(format: "multi-camera hardware cost %.2f > 1 even at 640 px", session.hardwareCost)) }
             configured = true
+            DispatchQueue.main.async { self.ready = true }
             let wd = CMVideoFormatDescriptionGetDimensions(wide.activeFormat.formatDescription)
             let ud = CMVideoFormatDescriptionGetDimensions(ultra.activeFormat.formatDescription)
             post(status: "wide \(wd.width)×\(wd.height)\(hasDepth ? " + LiDAR" : "") · ultra \(ud.width)×\(ud.height) · cost \(String(format: "%.2f", session.hardwareCost))")
         } catch {
             post(status: "Rig setup failed: \(error.localizedDescription)")
+            Diagnostics.log("rig setup failed: \(error.localizedDescription)")
         }
+    }
+
+    private func connectPreview(_ input: AVCaptureDeviceInput, _ dev: AVCaptureDevice) {
+        guard let layer = DispatchQueue.main.sync(execute: { () -> AVCaptureVideoPreviewLayer? in
+            guard let l = self.previewLayer else { return nil }
+            l.setSessionWithNoConnection(self.session)
+            return l
+        }) else { Diagnostics.log("rig: no preview layer yet"); return }
+        guard let port = input.ports(for: .video, sourceDeviceType: dev.deviceType, sourceDevicePosition: .back).first else { return }
+        let c = AVCaptureConnection(inputPort: port, videoPreviewLayer: layer)
+        if session.canAddConnection(c) { session.addConnection(c); previewConnected = true } else { Diagnostics.log("rig: cannot connect preview") }
     }
 
     private func pickFormat(_ dev: AVCaptureDevice, maxWidth: Int, depth: Bool) throws {
         let fmts = dev.formats.filter { f in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return f.isMultiCamSupported && Int(d.width) <= maxWidth
-                && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 30 }
+                && f.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
                 && (!depth || !f.supportedDepthDataFormats.isEmpty)
         }
         guard let best = fmts.max(by: { a, b in
@@ -119,8 +164,10 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
         }) else { throw RigError("no multi-cam format ≤ \(maxWidth) for \(dev.localizedName)") }
         try dev.lockForConfiguration()
         dev.activeFormat = best
-        dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
-        dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        if best.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
+            dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+            dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
+        }
         if depth {
             let df = best.supportedDepthDataFormats
                 .filter { CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_DepthFloat32 }
@@ -142,7 +189,17 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
 
     func startPreview() {
         configure()
-        q.async { if self.configured, !self.session.isRunning { self.session.startRunning() } }
+        q.async {
+            guard self.configured else { return }
+            // the preview view can appear after the session was built: connect it late
+            if !self.previewConnected, let wIn = self.wideInput, let dev = self.wideDev {
+                self.session.beginConfiguration()
+                self.connectPreview(wIn, dev)
+                self.session.commitConfiguration()
+            }
+            if !self.session.isRunning { self.session.startRunning() }
+            Diagnostics.log("rig: running \(self.session.isRunning), preview \(self.previewConnected)")
+        }
     }
 
     func stopPreview() {
@@ -153,7 +210,11 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
     // MARK: recording
 
     func start(name: String) {
-        guard configured, !recording else { return }
+        guard !recording else { return }
+        guard ready else {
+            message = status.isEmpty ? "Cameras not ready yet" : status
+            return
+        }
         do { folder = try CaptureStore.shared.newCapture(name: name) } catch { message = error.localizedDescription; return }
         guard let folder else { return }
         let rig = folder.appendingPathComponent("rig")

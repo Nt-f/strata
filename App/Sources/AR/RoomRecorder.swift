@@ -11,6 +11,8 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
     let session: RoomCaptureSession
     var onStart: (() -> Void)?
     var onStatus: ((String) -> Void)?
+    /// Live model while scanning (main thread, ~2 Hz) for the AR overlay and minimap.
+    var onRoom: ((CapturedRoom) -> Void)?
     private var finish: ((CapturedRoomData?, Error?) -> Void)?
     private var lastUpdate = Date.distantPast
 
@@ -95,7 +97,7 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
         guard Date().timeIntervalSince(lastUpdate) > 0.5 else { return }
         lastUpdate = Date()
         let msg = "Room: \(room.walls.count) walls · \(room.doors.count + room.openings.count) doors · \(room.objects.count) objects"
-        DispatchQueue.main.async { self.onStatus?(msg) }
+        DispatchQueue.main.async { self.onStatus?(msg); self.onRoom?(room) }
     }
 
     func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {

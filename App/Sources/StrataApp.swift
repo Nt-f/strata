@@ -10,7 +10,7 @@ struct StrataApp: App {
             RootView()
                 .environmentObject(settings)
                 .preferredColorScheme(.dark)
-                .onAppear { CaptureStore.shared.refresh(); ProjectStore.shared.refresh() }
+                .onAppear { Diagnostics.launch(); CaptureStore.shared.refresh(); ProjectStore.shared.refresh() }
         }
     }
 }

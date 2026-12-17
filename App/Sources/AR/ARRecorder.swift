@@ -1,4 +1,5 @@
 import ARKit
+import RoomPlan
 import AVFoundation
 import Combine
 import Foundation
@@ -35,6 +36,7 @@ struct ARHUD: Equatable {
     var resolution = ""
     var exposureLocked = false
     var message: String? = nil
+    var saving: String? = nil           // finishing step shown while state == .finishing
 }
 
 /// What an AR recording is for. Project assets use a profile; quick captures use `.standard`.
@@ -91,6 +93,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     var onWillFinish: ((URL, ARFrame?) -> Void)?
     /// Called on the main thread when a recording is sealed.
     var onFinished: ((URL) -> Void)?
+    /// Live RoomPlan model while recording with RoomPlan (main thread).
+    var onRoomUpdate: ((CapturedRoom) -> Void)?
     /// Material mode: frames per torch phase (on N frames, off N frames).
     var torchPeriod = 12
 
@@ -297,6 +301,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             let r = RoomRecorder(arSession: session)
             r.onStart = { [weak self] in self?.roomStarted() }
             r.onStatus = { [weak self] msg in self?.publish { $0.room = msg } }
+            r.onRoom = { [weak self] room in self?.onRoomUpdate?(room) }
             room = r
             r.start()
         } else if s.roomPlan {
@@ -353,25 +358,51 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     }
                 }
             }
-            if let folder, self.settings.saveWorldMap, let session {
+            // every finishing step is bounded: a callback that never fires must not hang the save
+            func bounded(_ what: String, _ seconds: Double, _ body: (@escaping () -> Void) -> Void) {
                 group.enter()
+                let lock = NSLock()
+                var left = false
+                let t0 = Date()
+                let leave = {
+                    lock.lock(); defer { lock.unlock() }
+                    guard !left else { return }
+                    left = true
+                    self.q.async { self.log?.write(String(format: "%@ finished in %.1f s", what, Date().timeIntervalSince(t0))) }
+                    group.leave()
+                }
+                self.q.asyncAfter(deadline: .now() + seconds) {
+                    lock.lock(); let pending = !left; lock.unlock()
+                    if pending { self.log?.write("\(what) timed out after \(Int(seconds)) s; saving without it"); Diagnostics.log("save: \(what) timed out") }
+                    leave()
+                }
+                body(leave)
+            }
+            if let folder, self.settings.saveWorldMap, let session {
+                self.publish { $0.saving = "Saving world map…" }
+                bounded("world map", 15) { leave in
                 session.getCurrentWorldMap { map, err in
                     if let map, let d = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true) {
                         try? d.write(to: folder.appendingPathComponent("worldmap.arworldmap"))
                     } else if let err {
                         self.q.async { self.log?.write("world map: \(err.localizedDescription)") }
                     }
-                    group.leave()
+                    leave()
+                }
                 }
             }
             if let room, let folder {
-                group.enter()
-                room.stop(exportTo: folder.appendingPathComponent("room")) { msg in
-                    self.q.async { self.log?.write("room: \(msg)") }
-                    group.leave()
+                self.publish { $0.saving = "Building room model (RoomPlan)…" }
+                bounded("RoomPlan", 60) { leave in
+                    room.stop(exportTo: folder.appendingPathComponent("room")) { msg in
+                        self.q.async { self.log?.write("room: \(msg)") }
+                        leave()
+                    }
                 }
             }
+            if self.video != nil { self.publish { $0.saving = $0.saving ?? "Finishing video…" } }
             group.notify(queue: self.q) {
+                self.publish { $0.saving = "Sealing capture…" }
                 // stills may still be encoding: give them a moment, then seal the bundle
                 self.q.asyncAfter(deadline: .now() + 1.0) {
                     self.stillsFile?.close()
@@ -391,6 +422,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     CaptureStore.shared.refresh()
                     DispatchQueue.main.async {
                         self.lastCapture = folder
+                        self.hud.saving = nil
                         self.state = .idle
                         if let folder { self.onFinished?(folder) }
                         UIApplication.shared.isIdleTimerDisabled = false
@@ -859,6 +891,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
 
     func session(_ session: ARSession, didFailWithError error: Error) {
         q.async { self.log?.write("session failed: \(error.localizedDescription)") }
+        Diagnostics.log("AR session failed: \(error.localizedDescription) (profile \(profile.rawValue))")
         publish { $0.message = "AR session failed: \(error.localizedDescription)" }
     }
 
