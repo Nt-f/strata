@@ -193,18 +193,3 @@ struct DetailedScanScreen: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 }
-
-/// One clear instruction: optional "Step x of y", a big title and one sentence.
-struct GuideText: View {
-    let step: String?
-    let title: String
-    let detail: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let step { Text("STEP \(step.uppercased())").font(.caption2.bold()).foregroundStyle(.secondary) }
-            Text(title).font(.title3.bold())
-            if !detail.isEmpty { Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}

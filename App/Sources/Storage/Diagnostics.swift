@@ -16,6 +16,21 @@ enum Diagnostics {
         return f
     }()
 
+    /// Like `log`, but written before returning: survives a crash right after it (setup breadcrumbs).
+    static func logNow(_ msg: String) {
+        let line = stamp.string(from: Date()) + " " + msg + "\n"
+        q.sync {
+            if let fh = try? FileHandle(forWritingTo: url) {
+                fh.seekToEndOfFile()
+                fh.write(Data(line.utf8))
+                try? fh.synchronize()
+                try? fh.close()
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
+        }
+    }
+
     static func log(_ msg: String) {
         let line = stamp.string(from: Date()) + " " + msg + "\n"
         q.async {

@@ -8,25 +8,31 @@ iPhone/iPad Pro ──capture──▶ bundle (zip / Wi-Fi) ──▶ pipeline/i
 
 ## Projects: clean room rebuilds
 
-A **project** is one place (say "Bedroom") holding many assets in one shared coordinate frame. Name it
-in the Projects tab, then capture:
+A **project** is one room (say "Bedroom") holding many captures in one shared coordinate frame. Make
+one with **+** in the Projects tab. Every capture screen works the same way: close button and title at
+the top, one warning line only when something is wrong, and one instruction card at the bottom with
+one big button that says what it does ("Start room scan", "Save sample"). After a save a **Saved ✓**
+card offers *Another* or *Done*. Names are automatic ("Room 1", "Table 2", "Vent 3"); rename from the
+project list (swipe or long-press). **?** explains the current mode and what's on screen.
 
-1. **Room scan** (do this first). A full AR + LiDAR + RoomPlan walk-through. Its ARKit world map
-   becomes the project's *anchor*. Every later asset loads that map and does not record until ARKit
-   has relocalized into it, so everything lands in the same room coordinates. The screen shows
-   "Aligning…" and then "In room frame". You can record without aligning, but the asset is then
-   flagged and stays in its own frame.
-2. **Objects** (light scans, about a dozen). Tap the object: an upright box is fitted from the LiDAR mesh
-   (wall and neighbour rejection, table-top support) and updates live with its dimensions while you
-   orbit. It saves `object.json` plus a 1440p stream, stills and the scene mesh.
-3. **Fixtures** (smoke detectors, vents, outlets…). Pick a category, tap the fixture to record its 3D
-   position and surface normal, take 2–3 photos, optionally measure between two taps, then press
-   Done. Names auto-number ("Vent 3").
-4. **Placement photos**: posed stills in the room frame.
-5. **Material samples**: tap a flat patch to get a 30 cm target. Sweep over it from 0–60° at
-   20–45 cm while the torch flashes on and off and exposure stays locked. The angle guide counts the
-   17 view-angle bins.
-6. **Reference / Rig**: Pro Camera (48 MP, ProRAW) or 0.5×+1× captures filed under the project.
+1. **Room scan** (do this first). Walk along every wall until each has an outline; doors show orange,
+   windows blue. Its ARKit world map becomes the project's *anchor*. Every later capture loads that map
+   and waits ("Finding your place…") until ARKit has relocalized into it, so everything lands in the same
+   room coordinates. *Skip* records without aligning; the capture is then flagged "Not lined up".
+2. **Objects** (about a dozen). Pick what it is, aim the + and press Select. An upright box is fitted from
+   the LiDAR mesh; fix it with the +/− width, depth, height and turn controls. **Start scan** freezes the
+   box: exactly that box is saved (`object.json`, `fit_source: user-confirmed`), and the cut-out mesh
+   preview fills in while you walk around. Optional *Add fine detail* runs Apple Object Capture.
+3. **Fixtures**: small things fixed to a wall or ceiling (vents, outlets, switches, lights, smoke
+   detectors). Pick the type, aim the + and press Place, take 2 photos, optionally tap two edges to
+   measure it, then **Save**.
+4. **Placement photos**: posed stills in the room frame (shutter + Save photos).
+5. **Materials**: type what it is, select a flat patch, then hold the phone at each guide ball around
+   the green square. Options (surface, pattern direction, size, torch) are folded away.
+6. **Camera only (extra)**: Pro photos (48 MP, ProRAW) or dual-camera 0.5×+1× video filed under the project.
+
+The automatic-photo shutter only appears where you take photos yourself (placement photos, fixtures,
+Pro). Room, object and quick scans take their stills automatically.
 
 Export the project ZIP, or pull it over Wi-Fi, then run
 `python pipeline/ingest.py <project.zip | http://phone:8642/p/<id>.zip?k=KEY> -o out/Bedroom`.
@@ -48,7 +54,7 @@ folder, and the Blender build swaps it in for the placeholder box. iPhone LiDAR 
 centimetre, so expect clean boxes, cylinders and fillets rather than fine detail. Use the object's
 photos for the details.
 
-## Capture modes
+## Capture modes (quick capture: Projects tab › Quick capture, saved to the Library)
 
 | Mode | What it records | Poses |
 |---|---|---|
@@ -80,8 +86,8 @@ Bundle format: [docs/FORMAT.md](docs/FORMAT.md).
 
 ## On the phone, right after a take
 
-* **Quality grade** (A–D) pops up after every streamed take, with the reasons (tracking lost, no depth,
-  too fast, pose jumps, dim light). C or D offers *Delete & retake*.
+* **Quality grade** (A–D) for room, object and quick scans shows on the Saved card. Only a D or F offers
+  *Delete & retake*; materials, fixtures and photos are never graded.
 * **Asset screen** (tap any asset or library capture): 3D view of the RoomPlan model, the object's own
   mesh, the Object Capture model or the raw LiDAR mesh; AR Quick Look; file list; share.
 * **Process on this phone**: *Detailed model* (Apple Object Capture from an object's stills),
@@ -89,7 +95,7 @@ Bundle format: [docs/FORMAT.md](docs/FORMAT.md).
   (LiDAR depth + video colour fused into a standard 3DGS `.ply`). Jobs show in a banner and can be
   cancelled. The PC kit picks these up as fallbacks / references (see docs/FORMAT.md, On-device outputs).
 * **While scanning**: RoomPlan walls/doors/windows drawn live with a minimap, a classified LiDAR mesh
-  toggle (grid button), yellow photo frustums where stills were taken, and a **?** legend for every colour.
+  toggle (grid button), yellow photo frustums where stills were taken, and **?** help for the current mode.
 
 ## Getting captures to the PC
 
