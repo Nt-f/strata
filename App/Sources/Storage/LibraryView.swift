@@ -1,3 +1,4 @@
+import StrataCore
 import SwiftUI
 import UIKit
 
@@ -56,6 +57,10 @@ struct CaptureRow: View {
 
 struct CaptureDetail: View {
     let item: CaptureItem
+    private var kind: AssetKind {
+        let profile = item.meta["profile"] as? String ?? ""
+        return AssetKind(rawValue: profile) ?? .room
+    }
     @State private var exporting = false
     @State private var progress = 0.0
     @State private var shareURL: URL?
@@ -67,7 +72,7 @@ struct CaptureDetail: View {
         List {
             Section {
                 NavigationLink {
-                    AssetDetailView(folder: item.url, name: item.name, kind: (item.meta["profile"] as? String).flatMap(AssetKind.init(rawValue:)) ?? .room)
+                    AssetDetailView(folder: item.url, name: item.name, kind: kind)
                 } label: { Label("3D view, quality & on-phone processing", systemImage: "cube.transparent") }
             }
             Section("Summary") {

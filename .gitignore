@@ -6,3 +6,4 @@ build.log
 __pycache__/
 *.p8
 App/Info.plist
+pipeline/fast/target/
