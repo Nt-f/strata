@@ -15,6 +15,11 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
     var onRoom: ((CapturedRoom) -> Void)?
     private var finish: ((CapturedRoomData?, Error?) -> Void)?
     private var lastUpdate = Date.distantPast
+    /// The newest live model (every update, not throttled): the fallback when RoomBuilder doesn't finish.
+    private let lock = NSLock()
+    private var latest: CapturedRoom?
+    /// RoomBuilder gets this long; after it the live model is saved instead (the caller's own limit is longer).
+    static let buildLimit: Double = 60
 
     init(arSession: ARSession) {
         session = RoomCaptureSession(arSession: arSession)
@@ -29,30 +34,75 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
     }
 
     /// Stops RoomPlan (keeping the ARSession running), builds the room and writes
-    /// room.usdz + room.json into `folder`. `done` gets a one-line status.
+    /// room.usdz + room.json + elements.json into `folder`. `done` is called exactly once with a one-line status.
+    ///
+    /// RoomPlan's final build sometimes never returns (no didEndWith, or RoomBuilder stalls on big or messy
+    /// rooms). After `buildLimit` seconds the last live model is saved instead: the same walls, doors and
+    /// windows the overlay showed, just without Apple's final clean-up pass (room/source.txt says which).
     func stop(exportTo folder: URL, done: @escaping (String) -> Void) {
+        let t0 = Date()
+        let once = NSLock()
+        var called = false
+        let finishOnce: (String) -> Void = { msg in
+            once.lock(); let first = !called; called = true; once.unlock()
+            if first { done(msg) } else { Diagnostics.log("room: late result ignored: \(msg)") }
+        }
+        func elapsed() -> String { String(format: "%.1f s", Date().timeIntervalSince(t0)) }
         finish = { data, error in
+            Diagnostics.log("room: didEndWith after \(elapsed()) (data \(data == nil ? "none" : "ok"), error \(error?.localizedDescription ?? "none"))")
             guard let data else {
-                done("no room data: \(error?.localizedDescription ?? "unknown")")
+                finishOnce(self.saveLatest(to: folder, why: "no final data: \(error?.localizedDescription ?? "unknown")"))
                 return
             }
             Task {
                 do {
                     let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try room.export(to: folder.appendingPathComponent("room.usdz"), exportOptions: .parametric)
-                    let enc = JSONEncoder()
-                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    try enc.encode(room).write(to: folder.appendingPathComponent("room.json"))
-                    try RoomRecorder.elements(room).write(to: folder.appendingPathComponent("elements.json"))
-                    done("exported: \(room.walls.count) walls, \(room.doors.count) doors, \(room.windows.count) windows, \(room.objects.count) objects")
+                    once.lock(); let late = called; once.unlock()
+                    guard !late else { Diagnostics.log("room: RoomBuilder finished after the limit (\(elapsed())); keeping the live model"); return }
+                    try RoomRecorder.write(room, to: folder, source: "RoomBuilder (final, beautified)")
+                    finishOnce("exported in \(elapsed()): \(RoomRecorder.summary(room))")
                 } catch {
-                    done("export failed: \(error.localizedDescription)")
+                    finishOnce(self.saveLatest(to: folder, why: "RoomBuilder failed: \(error.localizedDescription)"))
                 }
             }
         }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + RoomRecorder.buildLimit) {
+            once.lock(); let pending = !called; once.unlock()
+            if pending { finishOnce(self.saveLatest(to: folder, why: "final build took over \(Int(RoomRecorder.buildLimit)) s")) }
+        }
         // RoomPlan expects its session to be driven from the main thread
         DispatchQueue.main.async { self.session.stop(pauseARSession: false) }
+    }
+
+    /// Saves the last live model; returns the status line.
+    private func saveLatest(to folder: URL, why: String) -> String {
+        lock.lock(); let room = latest; lock.unlock()
+        guard let room else { return "\(why); no live model to fall back on" }
+        do {
+            try RoomRecorder.write(room, to: folder, source: "live model (RoomPlan's final build didn't finish: \(why))")
+            return "\(why); saved the live model: \(RoomRecorder.summary(room))"
+        } catch {
+            return "\(why); live model export failed: \(error.localizedDescription)"
+        }
+    }
+
+    static func summary(_ room: CapturedRoom) -> String {
+        "\(room.walls.count) walls, \(room.doors.count) doors, \(room.windows.count) windows, \(room.objects.count) objects"
+    }
+
+    static func write(_ room: CapturedRoom, to folder: URL, source: String) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // JSON first: it is what anchors the project; the USDZ export is the part most likely to fail
+        try enc.encode(room).write(to: folder.appendingPathComponent("room.json"))
+        try elements(room).write(to: folder.appendingPathComponent("elements.json"))
+        try? (source + "\n").write(to: folder.appendingPathComponent("source.txt"), atomically: true, encoding: .utf8)
+        do {
+            try room.export(to: folder.appendingPathComponent("room.usdz"), exportOptions: .parametric)
+        } catch {
+            Diagnostics.log("room: usdz export failed: \(error.localizedDescription)")
+        }
     }
 
     /// Flat, stable element list (docs/FORMAT.md → RoomPlan elements), independent of Apple's Codable layout.
@@ -95,6 +145,7 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
     }
 
     func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
+        lock.lock(); latest = room; lock.unlock()
         guard Date().timeIntervalSince(lastUpdate) > 0.5 else { return }
         lastUpdate = Date()
         let msg = "Room: \(room.walls.count) walls · \(room.doors.count + room.openings.count) doors · \(room.objects.count) objects"

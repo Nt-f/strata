@@ -7,6 +7,7 @@ struct LibraryScreen: View {
     @State private var pendingDelete: CaptureItem?
     @State private var renaming: CaptureItem?
     @State private var nameText = ""
+    @State private var photos: [URL] = []
 
     var body: some View {
         NavigationStack {
@@ -137,6 +138,9 @@ struct AssetScreen: View {
                     }
                 }
             }
+            if !photos.isEmpty {
+                Section("Photos") { PhotoStrip(photos: photos, title: name, folder: folder) }
+            }
             if let r = report {
                 Section("Scan quality") { QualityCard(report: r) }
             }
@@ -264,7 +268,8 @@ struct AssetScreen: View {
             let r = QualityStore.report(for: f)
             let l = QualityStore.listing(f)
             let text = (try? String(contentsOf: f.appendingPathComponent("log.txt"), encoding: .utf8)).map { String($0.suffix(8000)) } ?? ""
-            DispatchQueue.main.async { report = r; files = l; log = text }
+            let p = CapturePhotos.list(f)
+            DispatchQueue.main.async { report = r; files = l; log = text; photos = p }
         }
     }
 

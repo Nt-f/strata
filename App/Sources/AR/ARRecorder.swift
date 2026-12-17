@@ -411,9 +411,14 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             }
             if let room, let folder {
                 self.publish { $0.saving = "Building room model (RoomPlan)…" }
-                bounded("RoomPlan", 120) { leave in
+                bounded("RoomPlan", RoomRecorder.buildLimit + 30) { leave in
                     room.stop(exportTo: folder.appendingPathComponent("room")) { msg in
-                        self.q.async { self.log?.write("room: \(msg)") }
+                        self.q.async {
+                            self.log?.write("room: \(msg)")
+                            if msg.contains("saved the live model") {
+                                self.saveWarnings.append("Room model saved from the live scan (Apple's final clean-up didn't finish); walls and doors are as you saw them")
+                            }
+                        }
                         leave()
                     }
                 }
