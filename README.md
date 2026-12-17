@@ -103,7 +103,7 @@ GitHub Actions builds on macOS runners (Xcode 26, iOS 17+ deployment target):
 
 One-time setup:
 
-1. **developer.apple.com › Certificates, IDs & Profiles › Identifiers › +**: register an App ID `com.ntf.strata` (explicit). To use another ID, set the repo variable `BUNDLE_ID`. The ID must exist before it appears in step 2.
+1. **developer.apple.com › Certificates, IDs & Profiles › Identifiers › +**: register an App ID `xyz.nt-wrks.strata` (explicit). To use another ID, set the repo variable `BUNDLE_ID`. The ID must exist before it appears in step 2.
 2. **App Store Connect › Apps › +**: create the app and pick that bundle ID. An API key can't create the app record, so this step is manual.
 3. **App Store Connect › Users and Access › Integrations › App Store Connect API**: create a key with the **Admin** role. Cloud-managed distribution signing needs Admin. Download the `.p8` file.
 4. Add the secrets:

@@ -113,3 +113,42 @@ The object CAD frame is the Blender object frame at `location = base`, `rotation
 - **Unit detection:** model units are taken as mm unless the extent shows metres.
 - **Openings:** door/window frames are placeholders.
 - **Non-anchor assets:** assets that weren't relocalized need PC registration before they can be placed.
+
+## Materials
+
+`material.py` turns a `material` asset into a tileable PBR material at real scale. A material asset is a phone video of a flat sample with the torch toggling on and off, and exposure and white balance locked (see `docs/FORMAT.md`, "Projects").
+
+```
+$VENV/bin/python -I material.py ASSET_DIR_OR_ZIP -o OUT [--texel-mm 0.5] [--free-f0] [--crop 0.8] [--debug]
+```
+
+Projects can call `material.process(asset_dir, out_dir, **opts)` directly. It returns the `material_out.json` dict.
+
+How it works:
+
+1. **Rectify.** Every frame is rectified onto the `material.json` plane at the chosen texel size. Frames are linearised with the inverse sRGB curve, anti-aliased, and saturated pixels are masked. ECC then registers the frames to each other to remove pose jitter.
+2. **Isolate the torch.** Subtracting the torch-off frames from the torch-on frames leaves the torch's light alone.
+3. **Fit the surface.** Each texel gets Lambert + GGX parameters: albedo, normal tilt and roughness, with F0 fixed at 0.04. The global torch intensity and its falloff are fitted at the same time. The fit runs coarse to fine.
+4. **Tile and orient.** The maps are cropped and made tileable. They are turned so the grain runs along texture X, using `grain_axis` from `material.json` or an estimate from a structure tensor. Thin dark joints are kept: when they repeat regularly, the tile is a whole number of joint spacings.
+5. **Fallback.** Without a working torch (`torch.ok: false`), the albedo is the median of the frames, the normal map is flat and roughness is fixed at 0.5. `mode: "ambient"` in the output marks this case.
+
+Output goes to `OUT/material/`:
+
+| File | Contents |
+|---|---|
+| `albedo.png` | sRGB, 8-bit |
+| `normal.png` | OpenGL convention, 16-bit |
+| `roughness.png` | Perceptual roughness (Blender / glTF), 16-bit |
+| `height.png` | 16-bit; the range in metres is in the JSON |
+| `preview.png` | 2×2 tiling preview |
+| `specular.png` | Only with `--free-f0` |
+| `material_out.json` | Tile size in metres, fitted torch values, albedo scale, grain and joint decisions, notes |
+
+Without a colour reference, absolute albedo depends on assuming F0 = 0.04. It is then capped so its 99th percentile is at most 0.9.
+
+Tests:
+
+- `tests/make_material_synthetic.py OUT [--grain v] [--no-torch]` renders a ground-truth asset.
+- `tests/check_material.py ASSET OUT` runs the pipeline and scores the result.
+
+Results on the default synthetic asset: albedo error 2 % (0.5 % chroma), roughness MAE 0.04 and 0.02 in the two regions, median normal error 0.8°, registration 0.3 mm and 0.01 % scale. The run takes about 2 minutes.
