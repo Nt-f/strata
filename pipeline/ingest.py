@@ -241,7 +241,9 @@ def load_legacy(raw):
                           depth=("png", dp) if dp.exists() else None, sharp=None, track="normal", speed=(0, 0)))
     pts = np.array([p.xyz for p in r.points3D.values()]) @ WORLD[:3, :3].T if r.points3D else np.zeros((0, 3))
     cols = np.array([p.color for p in r.points3D.values()]) if r.points3D else np.zeros((0, 3), np.uint8)
-    meta = {"format": "legacy", "name": raw.name, "mode": "ar", "legacy_points": (pts, cols)}
+    real = Path(raw).resolve()               # ingest links the input as <out>/raw: name it after the real folder
+    meta = {"format": "legacy", "name": real.name if real.name != "raw" else real.parent.name, "mode": "ar",
+            "legacy_points": (pts, cols)}
     return meta, views
 
 
@@ -1002,6 +1004,10 @@ def process_capture(root, out, args):
     names = {d["name"] for d in vj["views"]}
     picked = [v for v in views if v.name in names]
 
+    if STAGES.index(args.until) < STAGES.index("sfm"):
+        log(f"stopping after '{args.until}' (as asked)")
+        report_file.write_text(json.dumps(report, indent=1))
+        return
     dataset = out / "dataset"
     if need("sfm"):
         res = None

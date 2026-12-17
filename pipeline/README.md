@@ -152,3 +152,49 @@ Tests:
 - `tests/check_material.py ASSET OUT` runs the pipeline and scores the result.
 
 Results on the default synthetic asset: albedo error 2 % (0.5 % chroma), roughness MAE 0.04 and 0.02 in the two regions, median normal error 0.8°, registration 0.3 mm and 0.01 % scale. The run takes about 2 minutes.
+
+## Objects and phone results
+
+- **Objects from scans:** `kit.py` cuts each scanned object out of its LiDAR mesh around the point aimed at
+  when the scan started (`objects.py extract`), and places an Object Capture model in the room by registering it onto
+  that cut-out (`objects.py register`; yaw and translation, scored scan to model because the phone keeps
+  only a one-sided glimpse). The placed, textured model is `kit/objects/<id>/detail.obj`, and `blender_build.py`
+  imports it. Tests: `tests/check_objects.py` and `tests/check_kit_objects.py` (the latter needs Blender).
+- **Results for the phone:** `python results.py OUT_DIR CAPTURE_DIR` zips the corrected camera poses (in the
+  phone's own convention, keyed like `stills.jsonl`), the trained splat with its `splat_to_session` matrix, and the
+  pose-correction report. The phone doesn't import the zip yet: AirDrop the trained `.ply` and open it with
+  Library › Open a splat file (tap "Upside down", because ingest trains in a +Y-down frame). Test:
+  `tests/check_results.py`.
+
+## Studio
+
+Strata Studio is a graphical front end for everything above. It is a local web app: a Python standard-library server plus plain HTML/JS. It needs no npm and no build step, and works offline (the PlayCanvas engine is vendored under `studio/static/vendor/`, MIT).
+
+```
+python3 studio/studio.py [--port 8765] [--workspace ~/StrataStudio] [--no-browser]
+```
+
+It listens on 127.0.0.1 only and opens the browser. The sidebar has four pages:
+
+- **Phone:** paste the address from the phone's *Send to PC* screen (`http://IP:8642/?k=KEY`). It lists the phone's projects and quick captures; **Download** streams one into the workspace and unpacks it. **Open from disk** links a capture or project folder in place, copies it, or unpacks a zip.
+- **Workspace:** projects and captures with thumbnails. A project page groups its assets by kind and has **Build room kit** (`kit.py`) and **Build Blender scene** (`blender_build.py --render-check`). The Blender button is disabled, with the reason shown, when `blender` isn't found. An asset page has the matching actions:
+  - Room, object and capture assets: **Make splat**, **Solve cameras only** (`--no-train`), **Pick frames only**, plus an options panel for the `ingest.py` flags.
+  - Material assets: **Fit material** (`material.py`).
+
+  Asset pages also show the pose-correction report (ARKit drift from `report.json`, plus a per-frame plot of ARKit vs. re-solved camera positions from `views.json` and `solve.npz`), the material maps (PC fit, phone preview and `ondevice/material/look.json`), and every viewable output.
+- **Jobs:** one queue for pipeline runs (run one at a time) and a separate one for downloads and imports. Logs stream live, stage chips come from `stages.json`, and the LichtFeld `train.log` is tailed into the job log. **Cancel** kills the whole process group. History is kept in `WORKSPACE/jobs/`.
+- **Settings:** paths for the pipeline Python, LichtFeld, splat-transform, Blender and `SSL_CERT_FILE`, with found/missing status. Jobs get them as `LICHTFELD`, `SPLAT_TRANSFORM` and `SSL_CERT_FILE`.
+
+Viewers:
+
+- **Gaussian splats** (`.ply` / `.sog`) and **meshes** (`.ply` / `.stl` / `.obj` / `.glb`) open in a WebGL 2 viewer with two camera modes:
+  - **Orbit:** turntable; up stays up.
+  - **Fly:** WASD, Q/E, mouse look.
+
+  It also has **Reset view** and an up-axis switch. Trained splats are COLMAP +Y-down and are flipped by default; `scan_mm.*` / STL are Z-up.
+- **Images** open in their own image viewer.
+- **USDZ** files are listed but not viewable in the browser.
+
+Workspace layout: `library/<item>/` holds the captures (a symlink for linked folders). Results go under `out/<item>/`: `ingest/<asset>/` for ingest and material output (the default `--ingest-out` for `kit.py`), `kit/`, and `room.blend`. Deleting from Studio only ever touches the workspace; a linked folder loses its link, never its files.
+
+Test: `python3 studio/test_studio.py`. It uses a synthetic project and a loopback fake phone, with no GPU and no network.
