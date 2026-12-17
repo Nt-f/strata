@@ -13,7 +13,7 @@ enum MaterialPreviewJob {
 
     static func dir(_ folder: URL) -> URL { folder.appendingPathComponent("ondevice/material") }
 
-    static func start(folder: URL, name: String) {
+    @MainActor static func start(folder: URL, name: String) {
         Jobs.shared.run(folder, kind: "materialpreview", title: "Material preview: \(name)") { report in
             try await run(folder: folder, report: report)
         }

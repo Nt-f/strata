@@ -60,7 +60,8 @@ jobs:
       - name: Select Xcode
         run: |
           # newest released Xcode 27 (skips betas and release candidates)
-          X=$(ls -d /Applications/Xcode_27*.app | grep -viE 'beta|release_candidate' | sort -V | tail -1)
+          # resolve aliases first (Xcode_27.3.app may point at Xcode_27.3_Release_Candidate.app)
+          X=$(for a in /Applications/Xcode_27*.app; do realpath "$a"; done | sort -u | grep -viE 'beta|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$X"
           xcodebuild -version
       - name: Generate project

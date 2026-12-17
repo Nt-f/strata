@@ -8,7 +8,7 @@ import SwiftUI
 enum SplatPreviewJob {
     static func output(_ folder: URL) -> URL { folder.appendingPathComponent("ondevice/splat/preview.ply") }
 
-    static func start(folder: URL, name: String) {
+    @MainActor static func start(folder: URL, name: String) {
         Jobs.shared.run(folder, kind: "splat", title: "Splat preview: \(name)") { report in
             try await run(folder: folder, report: report)
         }

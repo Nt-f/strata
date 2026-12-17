@@ -106,7 +106,13 @@ final class TransferServer: ObservableObject {
                 let n = u.lastPathComponent
                 let size = ByteCountFormatter.string(fromByteCount: CaptureStore.folderSize(u), countStyle: .file)
                 let href = "/c/\(n.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? n).zip?k=\(key)"
-                html += "<tr><td><a href=\"\(href)\">\(n)</a></td><td>\(size)</td></tr>"
+                var grade = ""
+                if let d = try? Data(contentsOf: u.appendingPathComponent("quality.json")),
+                   let q = try? JSONDecoder().decode(QualityReport.self, from: d) {
+                    let col = ["A": "#2a2", "B": "#4a8", "C": "#d80", "D": "#d33"][q.grade] ?? "#d33"
+                    grade = "<b style=\"color:\(col)\" title=\"\(q.issues.map(\.text).joined(separator: "; ").replacingOccurrences(of: "\"", with: "'"))\">\(q.grade)</b>"
+                }
+                html += "<tr><td><a href=\"\(href)\">\(n)</a></td><td>\(size)</td><td>\(grade)</td></tr>"
             }
             html += "</table><p>Pull into the pipeline:<br><code>ingest.py 'http://HOST:\(port)/c/NAME.zip?k=\(key)' -o out/NAME</code></p>"
             return send(c, 200, "text/html; charset=utf-8", Data(html.utf8))

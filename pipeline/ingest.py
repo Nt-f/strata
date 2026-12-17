@@ -895,6 +895,15 @@ def process_capture(root, out, args):
     meta, views = load_v1(root) if (root / "capture.json").exists() else load_legacy(root)
     meta.setdefault("name", root.name)
     log(f"capture '{meta.get('name')}': {meta.get('format', 'strata-capture')}, {len(views)} candidate views")
+    if (root / "stream" / "frames.jsonl").exists():
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import quality
+            q = quality.report(root / "stream" / "frames.jsonl")
+            report["quality"] = q
+            log(quality.summary(q))
+        except Exception as ex:  # never block ingest on the report
+            log(f"quality report skipped: {ex}")
 
     if need("select"):
         picked = select(meta, views, out, args)

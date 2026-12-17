@@ -39,6 +39,7 @@ struct RootView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(2)
         }
+        .safeAreaInset(edge: .top, spacing: 0) { JobsBanner() }
     }
 
     @ViewBuilder private var captureTab: some View {
@@ -72,5 +73,24 @@ struct Unsupported: View {
             Text(text).multilineTextAlignment(.center)
         }
         .padding()
+    }
+}
+
+/// Thin banner while on-phone processing runs (visible from every tab).
+struct JobsBanner: View {
+    @ObservedObject private var jobs = Jobs.shared
+    var body: some View {
+        let running = jobs.jobs.values.filter { !$0.done && $0.failed == nil }
+        if let j = running.first {
+            HStack(spacing: 8) {
+                ProgressView(value: j.progress).frame(width: 60)
+                Text(j.title).font(.caption.bold()).lineLimit(1)
+                Text(j.status).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                if running.count > 1 { Text("+\(running.count - 1)").font(.caption2.bold()) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial)
+        }
     }
 }

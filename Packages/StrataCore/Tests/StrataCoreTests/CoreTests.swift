@@ -319,6 +319,12 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(bad.grade, "D")
         XCTAssertTrue(bad.issues.contains { $0.text.contains("excessiveMotion") })
         XCTAssertEqual(QualityReport.from(framesJSONL: Data()).grade, "F")
+        if let out = ProcessInfo.processInfo.environment["STRATA_TEST_OUT"] {
+            let dir = URL(fileURLWithPath: out)
+            let d = frames(900, fast: true, limited: 100, jumpAt: 500)
+            try d.write(to: dir.appendingPathComponent("quality_frames.jsonl"))
+            try JSONEncoder().encode(QualityReport.from(framesJSONL: d)).write(to: dir.appendingPathComponent("quality_swift.json"))
+        }
     }
 
     /// Material preview: projection/rectification geometry, bins, frame selection, map fit.

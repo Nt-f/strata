@@ -28,12 +28,7 @@ struct ProjectsView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     ForEach(store.projects) { p in
-                        NavigationLink(value: p) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(p.name).font(.headline)
-                                Text(summary(p)).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+                        NavigationLink(value: p) { ProjectCard(project: p) }
                     }
                     .onDelete { idx in idx.map { store.projects[$0] }.forEach(store.delete) }
                 }
@@ -254,5 +249,39 @@ struct ProjectChecklist: View {
                     .font(.caption).foregroundStyle(.orange)
             }
         }
+    }
+}
+
+/// Project row: name, anchor state, and a count chip per asset kind.
+struct ProjectCard: View {
+    let project: ProjectItem
+    var body: some View {
+        let m = project.manifest
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(project.name).font(.headline)
+                Spacer()
+                if m?.anchor != nil {
+                    Label("Room set", systemImage: "checkmark.seal.fill").font(.caption2).foregroundStyle(.green)
+                } else {
+                    Label("Scan room first", systemImage: "cube.transparent").font(.caption2).foregroundStyle(.orange)
+                }
+            }
+            let kinds: [(AssetKind, String)] = [(.room, "cube.transparent"), (.object, "shippingbox"), (.fixture, "smoke"),
+                                                (.material, "square.grid.3x3.fill"), (.photos, "photo.on.rectangle")]
+            HStack(spacing: 10) {
+                ForEach(kinds, id: \.0) { k, icon in
+                    let n = m?.assets.filter { $0.kind == k }.count ?? 0
+                    HStack(spacing: 3) {
+                        Image(systemName: icon).font(.caption2)
+                        Text("\(n)").font(.caption.monospacedDigit())
+                    }
+                    .foregroundStyle(n > 0 ? .primary : .tertiary)
+                }
+                Spacer()
+                if let c = m?.created { Text(String(c.prefix(10))).font(.caption2).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

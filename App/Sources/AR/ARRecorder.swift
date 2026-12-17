@@ -8,6 +8,7 @@ import StrataCore
 import UIKit
 
 struct ARHUD: Equatable {
+    var mapping = ""            // world-map status (room profile): notAvailable / limited / extending / mapped
     var tracking = "—"
     var trackingOK = false
     var depthLive = false
@@ -95,6 +96,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     var onFinished: ((URL) -> Void)?
     /// Live RoomPlan model while recording with RoomPlan (main thread).
     var onRoomUpdate: ((CapturedRoom) -> Void)?
+    /// Each saved still's camera transform (main thread): photo markers in the scene + haptic.
+    var onStill: ((simd_float4x4) -> Void)?
     private var saveWarnings: [String] = []      // q only
     private var room0 = false                     // q only: this take ran RoomPlan
     /// Material mode: frames per torch phase (on N frames, off N frames).
@@ -392,6 +395,9 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             }
             if let folder, self.settings.saveWorldMap, let session {
                 self.publish { $0.saving = "Saving world map…" }
+                if let st = session.currentFrame?.worldMappingStatus, st != .mapped {
+                    self.saveWarnings.append("world map wasn't fully mapped when you stopped; other assets may align slowly (walk the room longer next time)")
+                }
                 bounded("world map", 15) { leave in
                 session.getCurrentWorldMap { map, err in
                     if let map, let d = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true) {
@@ -635,6 +641,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                 self.saveStill(buffer: frame.capturedImage, t: frame.timestamp, pose: pose, K: ARRecorder.intrinsics(cam.intrinsics),
                                w: Int(cam.imageResolution.width), h: Int(cam.imageResolution.height), track: track,
                                exposure: cam.exposureDuration, depth: depth, source: source)
+                let tr = cam.transform
+                DispatchQueue.main.async { self.onStill?(tr) }
             }
         }
     }
@@ -644,6 +652,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         saveStill(buffer: frame.capturedImage, t: t, pose: pose, K: ARRecorder.intrinsics(cam.intrinsics),
                   w: Int(cam.imageResolution.width), h: Int(cam.imageResolution.height), track: track,
                   exposure: cam.exposureDuration, depth: depth, source: "stream")
+        let tr = cam.transform
+        DispatchQueue.main.async { self.onStill?(tr) }
     }
 
     private func saveStill(buffer: CVPixelBuffer, t: Double, pose: Pose, K: [Double], w: Int, h: Int, track: Track,
@@ -772,12 +782,23 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         let n = frameIndex, nd = depthWriter?.count ?? 0, ns = stillIndex, dr = video?.dropped ?? 0
         let progress = trigger.progress(pose: pose)
         let fps = self.fps
+        let mapping: String = {
+            guard profile == .room || settings.saveWorldMap else { return "" }
+            switch frame.worldMappingStatus {
+            case .notAvailable: return "notAvailable"
+            case .limited: return "limited"
+            case .extending: return "extending"
+            case .mapped: return "mapped"
+            @unknown default: return ""
+            }
+        }()
         let res = currentFormat.map { "\(Int($0.imageResolution.width))×\(Int($0.imageResolution.height))·\($0.framesPerSecond)" } ?? ""
         if rec && tooFast && settings.haptics && frame.timestamp - lastHaptic > 1.5 {
             lastHaptic = frame.timestamp
             DispatchQueue.main.async { self.haptic.notificationOccurred(.warning) }
         }
         publish {
+            $0.mapping = mapping
             $0.tracking = track.string
             $0.trackingOK = trackOK
             $0.depthLive = depth

@@ -59,4 +59,17 @@ if (d / "objmesh_box.json").exists():
     assert a.shape == b2.shape and np.abs(a - b2).max() < 0.05, ("object mesh crop differs", a.shape, b2.shape)
     print("object mesh crop matches kit.py:", len(a), "triangles")
 
+# quality grade: Python (quality.py) must agree with Swift (Quality.swift)
+if (d / "quality_swift.json").exists():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import quality
+    py = quality.report(d / "quality_frames.jsonl")
+    sw = json.load(open(d / "quality_swift.json"))
+    for k in ("frames", "poseJumps", "gaps", "grade"):
+        assert py[k] == sw[k], ("quality", k, py[k], sw[k])
+    for k in ("duration", "fps", "trackingNormal", "depthFraction", "tooFastFraction", "pathLength", "score"):
+        assert abs(py[k] - sw[k]) < 1e-6, ("quality", k, py[k], sw[k])
+    assert [i["text"] for i in py["issues"]] == [i["text"] for i in sw["issues"]], (py["issues"], sw["issues"])
+    print("quality report matches Swift:", py["grade"], py["score"])
+
 print("verify_core: OK -", len(names), "zip members,", len(recs), "depth records")

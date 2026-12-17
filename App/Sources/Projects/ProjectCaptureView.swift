@@ -121,7 +121,7 @@ struct ProjectARView: View {
             ARViewContainer(recorder: rec, showCoverage: rec.settings.coverageOverlay && kind != .fixture && kind != .photos)
                 .ignoresSafeArea()
                 .onTapGesture(coordinateSpace: .local) { p in tapped(p) }
-            if kind == .fixture && rec.state == .idle {
+            if (kind == .fixture && rec.state == .idle) || (kind == .object && object.seed == nil) {
                 Image(systemName: "plus").font(.system(size: 34, weight: .light)).foregroundStyle(.yellow)
                     .shadow(color: .black, radius: 2).allowsHitTesting(false).ignoresSafeArea()
             }
@@ -276,6 +276,12 @@ struct ProjectARView: View {
         if h.tooFast { c.append(Chip(text: "Slow down", color: .red)) }
         if h.hot { c.append(Chip(text: "Thermal: \(h.thermal)", color: .red)) }
         if let r = h.room { c.append(Chip(text: r, color: .teal)) }
+        switch h.mapping {
+        case "mapped": c.append(Chip(text: "Map: ready", color: .green))
+        case "extending": c.append(Chip(text: "Map: extending", color: .yellow))
+        case "limited", "notAvailable": c.append(Chip(text: "Map: keep moving", color: .orange))
+        default: break
+        }
         if let s = lastSaved, rec.state == .idle { c.append(Chip(text: "Saved \(s)", color: .blue)) }
         return c
     }
@@ -316,8 +322,19 @@ struct ProjectARView: View {
             if let d = object.dimsText {
                 Text(d).font(.title3.monospacedDigit().bold())
             } else {
-                Text(object.seed == nil ? "Tap the object to measure it" : "Scanning… move around the object")
-                    .font(.callout)
+                if object.seed == nil {
+                    Button {
+                        if let v = rec.view { object.tap(v, at: CGPoint(x: v.bounds.midX, y: v.bounds.midY)) }
+                    } label: { Label("Select the object under +", systemImage: "scope") }
+                    .buttonStyle(.borderedProminent)
+                    Text("Or tap it on screen. Then press record and walk around it.").font(.caption)
+                } else {
+                    HStack {
+                        Text("Scanning… move around the object").font(.callout)
+                        Spacer()
+                        Button("Reselect") { object.reset() }.font(.caption)
+                    }
+                }
             }
             if object.meshTriangles > 0 {
                 Text("Mesh: \(object.meshTriangles) triangles (cyan)").font(.caption.monospacedDigit()).foregroundStyle(.cyan)

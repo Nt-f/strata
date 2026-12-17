@@ -78,6 +78,19 @@ Every capture carries a `log.txt` with diagnostics. Send it back if something mi
 
 Bundle format: [docs/FORMAT.md](docs/FORMAT.md).
 
+## On the phone, right after a take
+
+* **Quality grade** (A–D) pops up after every streamed take, with the reasons (tracking lost, no depth,
+  too fast, pose jumps, dim light). C or D offers *Delete & retake*.
+* **Asset screen** (tap any asset or library capture): 3D view of the RoomPlan model, the object's own
+  mesh, the Object Capture model or the raw LiDAR mesh; AR Quick Look; file list; share.
+* **Process on this phone**: *Detailed model* (Apple Object Capture from an object's stills),
+  *Quick material preview* (albedo / roughness / normal on a sphere), *Gaussian splat preview*
+  (LiDAR depth + video colour fused into a standard 3DGS `.ply`). Jobs show in a banner and can be
+  cancelled. The PC kit picks these up as fallbacks / references (see docs/FORMAT.md, On-device outputs).
+* **While scanning**: RoomPlan walls/doors/windows drawn live with a minimap, a classified LiDAR mesh
+  toggle (grid button), yellow photo frustums where stills were taken, and a **?** legend for every colour.
+
 ## Getting captures to the PC
 
 - **Wi-Fi (fastest for multi-GB):**

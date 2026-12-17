@@ -375,8 +375,23 @@ def material_entry(a, kit, ingest_out, warnings):
         if not ent["maps"]:
             warnings.append("%s: fitted folder has no maps" % a["id"])
     else:
-        warnings.append("%s: material not fitted yet (%s); using raw sample" % (
-            a["id"], "no %s" % fit if fit else "no --ingest-out"))
+        phone = a["dir"] / "ondevice" / "material"
+        if (phone / "albedo.png").exists():
+            # the phone's quick preview fit: better than nothing until material.py has run
+            dest = kit / "materials" / a["id"]
+            for nm in ("albedo", "roughness", "normal"):
+                p = phone / (nm + ".png")
+                if p.exists():
+                    link_or_copy(p, dest / p.name)
+                    ent["maps"][nm] = "materials/%s/%s" % (a["id"], p.name)
+            sz = (mj.get("plane") or {}).get("size")
+            ent["size_m"] = [float(v) for v in sz] if sz else None
+            ent["fitted"] = True
+            ent["fit_info"] = {"source": "phone preview (ondevice/material)"}
+            warnings.append("%s: using the phone's preview maps; run ingest for the full fit" % a["id"])
+        else:
+            warnings.append("%s: material not fitted yet (%s); using raw sample" % (
+                a["id"], "no %s" % fit if fit else "no --ingest-out"))
     return ent
 
 
@@ -448,8 +463,21 @@ def build_object(a, kit, warnings, photos_out):
                 ent["scan_stats"] = st
             except Exception as ex:
                 warnings.append("%s: mesh unreadable (%s)" % (a["id"], ex))
+        elif (d / "object" / "scan_mm.stl").exists():
+            # no scene mesh exported, but the phone cut the object's own mesh (same frame and rules)
+            for nm in ("scan_mm.stl", "scan_mm.ply"):
+                if (d / "object" / nm).exists():
+                    link_or_copy(d / "object" / nm, od / nm)
+            ent["scan_stl"] = "objects/%s/scan_mm.stl" % a["id"]
+            if (od / "scan_mm.ply").exists():
+                ent["scan_ply"] = "objects/%s/scan_mm.ply" % a["id"]
+            ent["scan_stats"] = {"source": "phone (object/scan_mm.*)"}
         else:
             warnings.append("%s: no mesh/mesh.ply" % a["id"])
+        if (d / "object" / "model_oc.usdz").exists():
+            # Object Capture model from the phone: a textured reference (its own frame, not placed)
+            link_or_copy(d / "object" / "model_oc.usdz", od / "reference_oc.usdz")
+            ent["reference_model"] = "objects/%s/reference_oc.usdz" % a["id"]
     ph = collect_photos(a, kit, None, warnings, dest_rel="objects/%s/photos" % a["id"])
     jdump(ph, od / "photos.json")
     photos_out.extend(ph)

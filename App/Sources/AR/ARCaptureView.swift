@@ -147,6 +147,12 @@ struct ARCaptureView: View {
         if h.dropped > 0 { c.append(Chip(text: "\(h.dropped) dropped", color: .orange)) }
         if h.loopPrompt { c.append(Chip(text: "Return to start to close the loop", color: .purple)) }
         if let r = h.room { c.append(Chip(text: r, color: .teal)) }
+        switch h.mapping {
+        case "mapped": c.append(Chip(text: "Map: ready", color: .green))
+        case "extending": c.append(Chip(text: "Map: extending", color: .yellow))
+        case "limited", "notAvailable": c.append(Chip(text: "Map: keep moving", color: .orange))
+        default: break
+        }
         return c
     }
 

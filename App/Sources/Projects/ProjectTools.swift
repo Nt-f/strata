@@ -105,6 +105,12 @@ final class ObjectTool: ObservableObject {
 
     func setCategory(_ c: String) { category = c; lock.lock(); lockedCategory = c; lock.unlock() }
 
+    func reset() {
+        seed = nil; box = nil; meshTriangles = 0
+        lock.lock(); lockedSeed = nil; lockedBox = nil; lock.unlock()
+        node.childNodes.forEach { $0.removeFromParentNode() }
+    }
+
     func tap(_ view: ARSCNView?, at p: CGPoint) {
         guard let h = SceneTap.hit(view, at: p) else { return }
         seed = h.point

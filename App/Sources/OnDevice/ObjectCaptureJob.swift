@@ -9,7 +9,7 @@ enum ObjectCaptureJob {
     /// Output: <asset>/object/model_oc.usdz (+ object/model_oc.json with the run summary).
     static func output(_ folder: URL) -> URL { folder.appendingPathComponent("object/model_oc.usdz") }
 
-    static func start(folder: URL, name: String) {
+    @MainActor static func start(folder: URL, name: String) {
         Jobs.shared.run(folder, kind: "objectcapture", title: "Detailed model: \(name)") { report in
             try await run(folder: folder, report: report)
         }
