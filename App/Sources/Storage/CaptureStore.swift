@@ -77,6 +77,9 @@ final class CaptureStore: ObservableObject {
         let provider = assetProvider
         assetLock.unlock()
         let pending = provider?()
+        if provider != nil, pending == nil {
+            Diagnostics.log("newCapture: the project gave no asset folder; saving to the Library instead")
+        }
         if let p = pending { assetLock.lock(); assetsByFolder[p.folder.standardizedFileURL] = p; assetLock.unlock() }
         if let p = pending {
             try FileManager.default.createDirectory(at: p.folder, withIntermediateDirectories: true)

@@ -85,7 +85,10 @@ final class ProjectStore: ObservableObject {
     /// A fresh asset context (folder not yet created; the recorder creates it on start).
     func newAsset(in p: ProjectItem, kind: AssetKind, name: String) -> AssetContext? {
         lock.lock(); defer { lock.unlock() }
-        guard let m = reconcile(p) else { return nil }
+        guard let m = reconcile(p) else {
+            Diagnostics.log("project \(p.url.lastPathComponent): project.json unreadable; new \(kind.rawValue) can't be added")
+            return nil
+        }
         var taken = Set(m.assets.map(\.id))
         let assetsDir = p.url.appendingPathComponent("assets")
         for u in (try? FileManager.default.contentsOfDirectory(atPath: assetsDir.path)) ?? [] { taken.insert(u) }
@@ -115,18 +118,48 @@ final class ProjectStore: ObservableObject {
     /// picks the anchor: the oldest room asset that saved a world map.
     @discardableResult
     func reconcile(_ p: ProjectItem) -> ProjectManifest? {
-        guard var m = p.manifest else { return nil }
+        var m: ProjectManifest
+        if let pm = p.manifest {
+            m = pm
+        } else {
+            // project.json missing or unreadable: rebuild it from the folders rather than lock the project
+            guard FileManager.default.fileExists(atPath: p.url.appendingPathComponent("assets").path) else { return nil }
+            let raw = (try? Data(contentsOf: p.url.appendingPathComponent("project.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            m = ProjectManifest(id: raw?["id"] as? String ?? p.url.lastPathComponent,
+                                name: raw?["name"] as? String ?? p.url.lastPathComponent,
+                                created: raw?["created"] as? String ?? "",
+                                anchor: raw?["anchor"] as? String)
+            Diagnostics.log("project \(p.url.lastPathComponent): project.json unreadable; rebuilt from the asset folders")
+        }
         let dir = p.url.appendingPathComponent("assets")
         let folders = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil,
                                                                      options: [.skipsHiddenFiles])) ?? []).filter(\.hasDirectoryPath)
         var assets: [AssetEntry] = []
         for f in folders {
             guard let d = try? Data(contentsOf: f.appendingPathComponent("capture.json")),
-                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                  let pb = o["project"] as? [String: Any],
-                  let kind = AssetKind(rawValue: pb["kind"] as? String ?? "") else { continue }
-            assets.append(AssetEntry(id: f.lastPathComponent, kind: kind, name: pb["name"] as? String ?? f.lastPathComponent,
-                                     created: o["started"] as? String ?? "", relocalized: pb["relocalized"] as? Bool ?? false))
+                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+                Diagnostics.log("project \(m.id): asset folder \(f.lastPathComponent) has no readable capture.json; not listed")
+                continue
+            }
+            if let pb = o["project"] as? [String: Any], let kind = AssetKind(rawValue: pb["kind"] as? String ?? "") {
+                assets.append(AssetEntry(id: f.lastPathComponent, kind: kind, name: pb["name"] as? String ?? f.lastPathComponent,
+                                         created: o["started"] as? String ?? "", relocalized: pb["relocalized"] as? Bool ?? false))
+                continue
+            }
+            // a capture that landed in this project's folder without its project block (an interrupted
+            // save, an older build): list it anyway instead of letting it silently disappear, and repair it
+            guard let kind = Self.inferKind(f, o) else {
+                Diagnostics.log("project \(m.id): can't tell what \(f.lastPathComponent) is; not listed")
+                continue
+            }
+            let name = (o["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? f.lastPathComponent
+            let ctx = AssetContext(projectId: m.id, projectFolder: p.url, id: f.lastPathComponent, kind: kind, name: name,
+                                   anchor: kind.isPosed ? m.anchor : nil, relocalized: false)
+            edit(f.appendingPathComponent("capture.json")) { $0["project"] = ctx.jsonBlock }
+            Diagnostics.log("project \(m.id): repaired \(f.lastPathComponent) (no project block; inferred \(kind.rawValue))")
+            assets.append(AssetEntry(id: f.lastPathComponent, kind: kind, name: name, created: o["started"] as? String ?? "",
+                                     relocalized: false))
         }
         assets.sort { $0.id < $1.id }
         assets.sort { $0.created < $1.created }
@@ -136,8 +169,27 @@ final class ProjectStore: ObservableObject {
             m.anchor = assets.first { $0.kind == .room &&
                 FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.id).appendingPathComponent("worldmap.arworldmap").path) }?.id
         }
-        if m != p.manifest { try? m.encoded().write(to: p.url.appendingPathComponent("project.json"), options: .atomic) }
+        if m != p.manifest {
+            do { try m.encoded().write(to: p.url.appendingPathComponent("project.json"), options: .atomic) } catch {
+                Diagnostics.log("project \(m.id): writing project.json failed: \(error.localizedDescription)")
+            }
+        }
         return m
+    }
+
+    /// What a capture folder is, from the recorder profile or the files it holds.
+    static func inferKind(_ f: URL, _ o: [String: Any]) -> AssetKind? {
+        let fm = FileManager.default
+        func has(_ n: String) -> Bool { fm.fileExists(atPath: f.appendingPathComponent(n).path) }
+        if has("material.json") { return .material }
+        if has("object.json") { return .object }
+        if has("fixture.json") { return .fixture }
+        if let prof = o["profile"] as? String, let k = AssetKind(rawValue: prof) { return k }
+        if has("rig") { return .rig }
+        if has("pro") { return .reference }
+        if has("room/room.json") || has("worldmap.arworldmap") { return .room }
+        if has("stills") { return .photos }
+        return nil
     }
 
     func setAnchor(_ p: ProjectItem, asset: String) {
@@ -170,7 +222,13 @@ final class ProjectStore: ObservableObject {
     }
 
     func deleteAsset(_ p: ProjectItem, id: String) {
-        try? FileManager.default.removeItem(at: p.url.appendingPathComponent("assets").appendingPathComponent(id))
+        let u = p.url.appendingPathComponent("assets").appendingPathComponent(id)
+        do {
+            try FileManager.default.removeItem(at: u)
+            Diagnostics.log("project: deleted asset \(id)")
+        } catch {
+            Diagnostics.log("project: delete \(id) failed: \(error.localizedDescription)")
+        }
         reconcile(p)
         refresh()
     }

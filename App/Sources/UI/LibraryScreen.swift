@@ -139,7 +139,7 @@ struct AssetScreen: View {
                 }
             }
             photosSection
-            if let r = report {
+            if let r = report, kind != .photos, kind != .reference {
                 Section("Scan quality") { QualityCard(report: r) }
             }
             if !actions.isEmpty {

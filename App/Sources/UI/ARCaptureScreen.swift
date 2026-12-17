@@ -101,7 +101,8 @@ final class ARCaptureModel: ObservableObject {
     func tick() {
         switch kind {
         case .material:
-            if let t = rec.session?.currentFrame?.camera.transform { material.update(camera: t, recording: rec.state == .recording) }
+            if let t = rec.session?.currentFrame?.camera.transform { material.update(camera: t, recording: rec.state == .recording,
+                                                                                      steady: rec.hud.angSpeed < 0.3 && rec.hud.linSpeed < 0.12) }
         default: break
         }
         liveMesh.update(rec.session?.currentFrame)

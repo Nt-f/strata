@@ -491,7 +491,7 @@ final class MaterialTool: ObservableObject {
     /// Clears the sample square for the next sample.
     func reset() {
         origin = nil
-        covered = []
+        covered = []; holding = nil; holdBin = nil; holdStart = nil
         distance = nil
         current = nil
         next = nil
@@ -508,7 +508,7 @@ final class MaterialTool: ObservableObject {
         if simd_length(uu) < 1e-3 { uu = simd_cross(n, SIMD3<Float>(0, 0, 1)) }
         uu = simd_normalize(uu)
         origin = h.point; normal = n; u = uu
-        covered = []
+        covered = []; holding = nil; holdBin = nil; holdStart = nil
         if appliesTo == "floor", abs(n.y) < 0.7 { appliesTo = "wall" }
         draw()
     }
@@ -601,8 +601,15 @@ final class MaterialTool: ObservableObject {
         return (nil, dist, az, tilt)
     }
 
-    /// Main-thread HUD tick.
-    func update(camera: simd_float4x4, recording: Bool) {
+    /// How long the phone must be held still at a viewing position before it counts (s).
+    static let settleTime = 0.7
+    private var holdBin: Int?
+    private var holdStart: Date?
+    /// 0…1 while holding still at the next position; nil when not holding.
+    @Published private(set) var holding: Double?
+
+    /// Main-thread HUD tick. `steady`: the camera is barely moving (no motion blur).
+    func update(camera: simd_float4x4, recording: Bool, steady: Bool = true) {
         let c = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
         guard let o = origin, let r = bin(camera: c) else { distance = nil; current = nil; return }
         distance = r.distance
@@ -613,10 +620,19 @@ final class MaterialTool: ObservableObject {
         let aimed = simd_dot(simd_normalize(o - c), fwd) > cos(Float(25) * .pi / 180)
         current = r.bin
         var changed = false
-        if recording, aimed, let b = r.bin, r.distance > near, r.distance < far, !covered.contains(b) {
-            covered.insert(b)
-            haptic.impactOccurred()
-            changed = true
+        if recording, aimed, steady, let b = r.bin, r.distance > near, r.distance < far, !covered.contains(b) {
+            // settle: a position counts once the phone has been held still there for a moment
+            if holdBin != b { holdBin = b; holdStart = Date() }
+            let held = Date().timeIntervalSince(holdStart ?? Date())
+            holding = min(1, held / Self.settleTime)
+            if held >= Self.settleTime {
+                covered.insert(b)
+                haptic.impactOccurred()
+                changed = true
+                holdBin = nil; holdStart = nil; holding = nil
+            }
+        } else if holdBin != nil {
+            holdBin = nil; holdStart = nil; holding = nil
         }
         // next target: the uncovered bin nearest to where the camera is now
         let here = simd_normalize(c - o)
@@ -632,9 +648,10 @@ final class MaterialTool: ObservableObject {
         if let d = distance, d < near { return "Too close: back off a little" }
         if let d = distance, d > far { return String(format: "Too far: come within about %.0f cm", Double(guideDistance) * 100) }
         if let t = camTilt, t >= 65 { return "Too low: raise the phone above the square" }
+        if let h = holding { return "Hold still… \(Int(h * 100))%" }
         guard let nx = next else { return "" }
-        if nx == 0 { return "Hold the phone straight above the square, aimed down at it" }
-        return "Move to the yellow ball and aim at the square (\(covered.count)/\(Self.binCount), \(Self.goodCount) is enough)"
+        if nx == 0 { return "Hold the phone straight above the square, aimed down at it, and keep it still" }
+        return "Move to the yellow ball, aim at the square and hold still (\(covered.count)/\(Self.binCount), \(Self.goodCount) is enough)"
     }
 
     func freeze() {

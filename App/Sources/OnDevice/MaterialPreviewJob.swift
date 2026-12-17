@@ -19,7 +19,10 @@ enum MaterialPreviewJob {
         }
     }
 
-    struct Frame { var i: Int; var t: Double; var pose: [Double]; var K: [Double]; var w: Int; var h: Int; var blur: Double; var torch: Int?; var settling: Bool; var normal: Bool }
+    struct Frame { var i: Int; var t: Double; var pose: [Double]; var K: [Double]; var w: Int; var h: Int; var blur: Double; var torch: Int?; var settling: Bool; var normal: Bool
+        var ang = 0.0, lin = 0.0
+        /// Barely moving: no motion blur, and the pose is reliable.
+        var still: Bool { ang < 0.35 && lin < 0.15 } }
 
     static func run(folder: URL, report: @escaping @Sendable (Double, String) -> Void) async throws -> String {
         guard let md = try? Data(contentsOf: folder.appendingPathComponent("material.json")),
@@ -45,7 +48,8 @@ enum MaterialPreviewJob {
             firstT = min(firstT, t)
             let f = Frame(i: i, t: t, pose: pose, K: K, w: w, h: h, blur: (j["blur"] as? NSNumber)?.doubleValue ?? 0,
                           torch: j["torch"] as? Int, settling: (j["torch_settling"] as? Bool) ?? false,
-                          normal: (j["track"] as? String) == "normal")
+                          normal: (j["track"] as? String) == "normal",
+                          ang: (j["ang"] as? NSNumber)?.doubleValue ?? 0, lin: (j["lin"] as? NSNumber)?.doubleValue ?? 0)
             // ambient frames only (torch off or no torch), tracked, whole square in view
             guard f.normal, f.torch != 1, !f.settling, pose.count == 16,
                   MaterialPreview.imageCorners(plane, pose: pose, K: K, w: w, h: h) != nil,
@@ -53,7 +57,10 @@ enum MaterialPreviewJob {
             frames[i] = f
             cands.append(.init(index: i, bin: b, sharpness: -f.blur))
         }
-        let chosen = MaterialPreview.select(cands, perBin: 4, maxTotal: 36)
+        // prefer frames taken while the phone was held still (sharper, better poses) when there are enough
+        let still = cands.filter { frames[$0.index]?.still ?? false }
+        let pool = Set(still.map(\.bin)).count >= 3 && still.count >= 6 ? still : cands
+        let chosen = MaterialPreview.select(pool, perBin: 4, maxTotal: 36)
         guard chosen.count >= 3 else { throw JobError("Only \(chosen.count) usable views of the sample: record again and visit more of the guide balls") }
         let want = Dictionary(uniqueKeysWithValues: chosen.compactMap { frames[$0].map { ($0.t, $0) } })
         let times = want.keys.sorted()

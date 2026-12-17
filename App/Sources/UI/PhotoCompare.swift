@@ -56,6 +56,39 @@ enum CompareLayer: String, CaseIterable, Identifiable {
     static func available(_ folder: URL) -> [CompareLayer] {
         allCases.filter { FileManager.default.fileExists(atPath: $0.url(folder).path) }
     }
+
+    /// Where the 3D comes from: the capture itself, or (placement photos, which record no 3D) the
+    /// project's room scan, which shares the project frame when the photos were lined up to it.
+    static func source(for folder: URL) -> (base: URL, layers: [CompareLayer], note: String?) {
+        let own = available(folder)
+        if !own.isEmpty { return (folder, own, nil) }
+        let assets = folder.deletingLastPathComponent()
+        let project = assets.deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: project.appendingPathComponent("project.json").path) else { return (folder, [], nil) }
+        var candidates: [String] = []
+        if let d = try? Data(contentsOf: project.appendingPathComponent("project.json")),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            if let a = j["anchor"] as? String { candidates.append(a) }
+            for e in (j["assets"] as? [[String: Any]]) ?? [] where (e["kind"] as? String) == "room" {
+                if let id = e["id"] as? String, !candidates.contains(id) { candidates.append(id) }
+            }
+        }
+        for id in candidates {
+            let f = assets.appendingPathComponent(id)
+            let l = available(f)
+            guard !l.isEmpty else { continue }
+            var relocalized = false
+            if let d = try? Data(contentsOf: folder.appendingPathComponent("capture.json")),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let pb = o["project"] as? [String: Any] {
+                relocalized = pb["relocalized"] as? Bool ?? false
+            }
+            let note = relocalized ? "3D from the room scan."
+                                   : "3D from the room scan. These photos weren't lined up to it, so expect an offset."
+            return (f, l, note)
+        }
+        return (folder, [], nil)
+    }
 }
 
 struct PhotoCompareScreen: View {
@@ -68,13 +101,15 @@ struct PhotoCompareScreen: View {
     @State private var pointSize = 4.0
     @State private var turns = 0
     @State private var image: UIImage?
+    @State private var base: URL?
+    @State private var note: String?
 
     var body: some View {
         VStack(spacing: 12) {
             if stills.isEmpty || layers.isEmpty {
                 Spacer()
                 Text(stills.isEmpty ? "No photos with camera positions in this capture."
-                                    : "Nothing 3D to compare yet. Build the Gaussian preview first (Improve on this phone).")
+                                    : "Nothing 3D to compare yet. Open the room scan and tap Gaussian splat preview (under Improve on this phone).")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary).padding()
                 Spacer()
             } else {
@@ -82,9 +117,10 @@ struct PhotoCompareScreen: View {
                     Picker("Layer", selection: $layer) { ForEach(layers) { Text($0.title).tag($0) } }
                         .pickerStyle(.segmented).padding(.horizontal)
                 }
-                CompareStage(folder: folder, layer: layer, still: stills[index], image: image,
+                CompareStage(folder: base ?? folder, layer: layer, still: stills[index], image: image,
                              mix: mix, pointSize: pointSize, turns: turns)
                 controls
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
                 Text("If the 3D sits off the photo the same way everywhere, the camera positions drifted.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
             }
@@ -98,11 +134,10 @@ struct PhotoCompareScreen: View {
         .onAppear {
             let f = folder
             DispatchQueue.global(qos: .userInitiated).async {
-                let s = PosedStill.load(f), l = CompareLayer.available(f)
+                let s = PosedStill.load(f), src = CompareLayer.source(for: f)
                 DispatchQueue.main.async {
-                    stills = s; layers = l
-                    if let first = l.first { layer = first }
-                    turns = 1                      // ARKit images are landscape; most scans are held upright
+                    stills = s; layers = src.layers; base = src.base; note = src.note
+                    if let first = src.layers.first { layer = first }
                     loadImage()
                 }
             }
@@ -143,6 +178,8 @@ struct PhotoCompareScreen: View {
 
     private func loadImage() {
         guard stills.indices.contains(index) else { return }
+        // stills are stored landscape: turn each one upright from its own pose
+        turns = CapturePhotos.turns(CapturePhotos.orientation(pose: stills[index].pose))
         let u = stills[index].url
         image = nil
         DispatchQueue.global(qos: .userInitiated).async {
