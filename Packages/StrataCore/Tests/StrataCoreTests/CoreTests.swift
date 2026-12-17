@@ -444,6 +444,26 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(fa.shifts.allSatisfy { $0.dx == 0 && $0.dy == 0 }, "\(fa.shifts)")
     }
 
+    /// Splat fusion upsampling: a flat floor gets ~up² times the points (finer cells fill), and a depth
+    /// step is not bridged by interpolated points.
+    func testSplatFusionUpsample() throws {
+        let w = 32, h = 24, W = 320, H = 240
+        let K = [250.0, 250, 160, 120]
+        let pose: [Double] = [1, 0, 0, 0,  0, 0, 1, 1.5,  0, -1, 0, 0,  0, 0, 0, 1]   // 1.5 m above, looking down
+        var a = SplatFusion(voxel: 0.004), b = SplatFusion(voxel: 0.004)
+        let flat = [Float](repeating: 1.5, count: w * h)
+        a.add(depth: flat, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1) { _, _ in (0.5, 0.5, 0.5) }
+        b.add(depth: flat, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1, upsample: 3) { _, _ in (0.5, 0.5, 0.5) }
+        XCTAssertGreaterThan(b.count, a.count * 5)
+        // a step from 1.0 m to 1.5 m between columns 15 and 16: no points at depths in between
+        var step = flat
+        for y in 0..<h { for x in 0..<16 { step[y * w + x] = 1.0 } }
+        var c = SplatFusion(voxel: 0.004)
+        c.add(depth: step, conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1, upsample: 3) { _, _ in (0.5, 0.5, 0.5) }
+        let ys = c.gaussians(minFrames: 1).map(\.p.y)            // world y = 1.5 − depth
+        XCTAssertTrue(ys.allSatisfy { abs($0 - 0.5) < 0.01 || abs($0 - 0.0) < 0.01 }, "bridged points: \(ys.filter { $0 > 0.01 && $0 < 0.49 }.prefix(5))")
+    }
+
     /// Splat fusion: a floor seen from two poses lands at y = 0 with the right colour; PLY layout.
     func testSplatFusion() throws {
         var f = SplatFusion(voxel: 0.05)

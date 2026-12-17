@@ -74,8 +74,8 @@ enum SplatPreviewJob {
             all.append(F(i: i, t: t, pose: pose, K: K, w: w, h: h))
         }
         guard !all.isEmpty else { throw JobError("No tracked frames with depth") }
-        // ~240 frames spread over the take: enough overlap for multi-view averaging, fast on the phone
-        let step = max(1, all.count / 240)
+        // ~360 frames spread over the take: more views per surface → cleaner colour and fewer holes
+        let step = max(1, all.count / 360)
         let picked = stride(from: 0, to: all.count, by: step).map { all[$0] }
         let byT = Dictionary(uniqueKeysWithValues: picked.map { ($0.t, $0) })
         let times = picked.map(\.t).sorted()
@@ -90,7 +90,8 @@ enum SplatPreviewJob {
         out.alwaysCopiesSampleData = false
         reader.add(out)
         guard reader.startReading() else { throw JobError(reader.error?.localizedDescription ?? "Can't read the video") }
-        var fusion = SplatFusion(voxel: 0.012, maxDepth: 4.5)
+        // 7 mm cells, depth sampled 2×2 per LiDAR pixel with colour from the full-res video (was 12 mm, 1×)
+        var fusion = SplatFusion(voxel: 0.007, maxDepth: 4.5)
         var next = 0, offset: Double?
         var used = 0
         while next < times.count, let sb = out.copyNextSampleBuffer() {
@@ -108,7 +109,7 @@ enum SplatPreviewJob {
             let W = CVPixelBufferGetWidth(px), H = CVPixelBufferGetHeight(px)
             // K is for (f.w, f.h); the video is the same stream, but scale defensively
             let ks = [f.K[0] * Double(W) / Double(f.w), f.K[1] * Double(H) / Double(f.h), f.K[2] * Double(W) / Double(f.w), f.K[3] * Double(H) / Double(f.h)]
-            fusion.add(depth: d.depth, conf: d.conf, w: d.w, h: d.h, K: ks, W: W, H: H, pose: f.pose, stride: 1) { x, y in
+            fusion.add(depth: d.depth, conf: d.conf, w: d.w, h: d.h, K: ks, W: W, H: H, pose: f.pose, stride: 1, upsample: 2) { x, y in
                 let p = base + y * rb + x * 4
                 return (srgbToLinear(p[2]), srgbToLinear(p[1]), srgbToLinear(p[0]))
             }
@@ -141,7 +142,7 @@ private extension Data {
 /// Point-sprite viewer for the preview PLY (each splat drawn as a coloured disc).
 struct SplatViewerScreen: View {
     let url: URL
-    @State private var pointSize: Double = 6
+    @State private var pointSize: Double = 4
     var body: some View {
         ZStack(alignment: .bottom) {
             SplatPointView(url: url, pointSize: pointSize).ignoresSafeArea()

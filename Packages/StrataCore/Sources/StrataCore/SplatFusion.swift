@@ -30,35 +30,65 @@ public struct SplatFusion {
 
     /// depth: w×h metres (0 / non-finite = none); conf: w×h (0 low, 1 medium, 2 high) or nil;
     /// K: fx fy cx cy for the RGB image W×H; pose: camera→world row-major; color(x, y) in RGB pixels → linear RGB.
-    /// `stride` subsamples depth pixels.
+    /// `stride` subsamples depth pixels. `upsample` > 1 samples up×up points per depth pixel, depth
+    /// interpolated bilinearly from its 2×2 neighbours and colour from the full-resolution image there
+    /// (LiDAR depth is 256×192; the colour is ~7× finer). Across depth edges (neighbours more than
+    /// `edgeRatio` apart) only the pixel centre is used, so no points float between foreground and background.
     public mutating func add(depth: [Float], conf: [UInt8]?, w: Int, h: Int, K: [Double], W: Int, H: Int,
-                             pose: [Double], stride: Int = 2, minConfidence: UInt8 = 1,
+                             pose: [Double], stride: Int = 2, minConfidence: UInt8 = 1, upsample: Int = 1,
+                             edgeRatio: Double = 0.03,
                              color: (Int, Int) -> (Float, Float, Float)) {
         guard depth.count == w * h, K.count >= 4, pose.count == 16 else { return }
         let sx = Double(w) / Double(W), sy = Double(h) / Double(H)
         let fx = K[0] * sx, fy = K[1] * sy, cx = K[2] * sx, cy = K[3] * sy
         let f = Int32(framesAdded)
         framesAdded += 1
+        let up = max(1, upsample)
+        func ok(_ i: Int) -> Bool {
+            let d = Double(depth[i])
+            return d.isFinite && d > 0.1 && d < maxDepth && (conf?[i] ?? 2) >= minConfidence
+        }
+        func insert(_ uf: Double, _ vf: Double, _ d: Double) {
+            // uf, vf: continuous depth-pixel coordinates (pixel centres at +0.5)
+            let xc = (uf - cx) / fx * d, yc = -(vf - cy) / fy * d, zc = -d
+            let p = Vec3(pose[0] * xc + pose[1] * yc + pose[2] * zc + pose[3],
+                         pose[4] * xc + pose[5] * yc + pose[6] * zc + pose[7],
+                         pose[8] * xc + pose[9] * yc + pose[10] * zc + pose[11])
+            let px = min(W - 1, max(0, Int(uf / sx))), py = min(H - 1, max(0, Int(vf / sy)))
+            let c = color(px, py)
+            let k = key(p)
+            var cell = cells[k] ?? Cell()
+            cell.sx += p.x; cell.sy += p.y; cell.sz += p.z
+            cell.r += c.0; cell.g += c.1; cell.b += c.2
+            cell.n += 1
+            if cell.lastFrame != f { cell.frames += 1; cell.lastFrame = f }
+            cells[k] = cell
+        }
         var v = 0
         while v < h {
             var u = 0
             while u < w {
                 let i = v * w + u
-                let d = Double(depth[i])
-                if d.isFinite, d > 0.1, d < maxDepth, (conf?[i] ?? 2) >= minConfidence {
-                    let xc = (Double(u) + 0.5 - cx) / fx * d, yc = -(Double(v) + 0.5 - cy) / fy * d, zc = -d
-                    let p = Vec3(pose[0] * xc + pose[1] * yc + pose[2] * zc + pose[3],
-                                 pose[4] * xc + pose[5] * yc + pose[6] * zc + pose[7],
-                                 pose[8] * xc + pose[9] * yc + pose[10] * zc + pose[11])
-                    let px = min(W - 1, Int((Double(u) + 0.5) / sx)), py = min(H - 1, Int((Double(v) + 0.5) / sy))
-                    let c = color(px, py)
-                    let k = key(p)
-                    var cell = cells[k] ?? Cell()
-                    cell.sx += p.x; cell.sy += p.y; cell.sz += p.z
-                    cell.r += c.0; cell.g += c.1; cell.b += c.2
-                    cell.n += 1
-                    if cell.lastFrame != f { cell.frames += 1; cell.lastFrame = f }
-                    cells[k] = cell
+                if ok(i) {
+                    let d0 = Double(depth[i])
+                    // the 2×2 block from this pixel centre to the next ones: interpolate inside it when flat
+                    if up > 1, u + 1 < w, v + 1 < h, ok(i + 1), ok(i + w), ok(i + w + 1) {
+                        let d1 = Double(depth[i + 1]), d2 = Double(depth[i + w]), d3 = Double(depth[i + w + 1])
+                        let lo = min(d0, d1, d2, d3), hi = max(d0, d1, d2, d3)
+                        if hi - lo <= edgeRatio * lo {
+                            for b in 0..<up {
+                                let ty = Double(b) / Double(up)
+                                for a in 0..<up {
+                                    let tx = Double(a) / Double(up)
+                                    let d = (d0 * (1 - tx) + d1 * tx) * (1 - ty) + (d2 * (1 - tx) + d3 * tx) * ty
+                                    insert(Double(u) + 0.5 + tx, Double(v) + 0.5 + ty, d)
+                                }
+                            }
+                            u += stride
+                            continue
+                        }
+                    }
+                    insert(Double(u) + 0.5, Double(v) + 0.5, d0)
                 }
                 u += stride
             }
