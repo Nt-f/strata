@@ -365,6 +365,8 @@ final class CoreTests: XCTestCase {
         // normal flat inside a checker cell, tilted at an edge
         XCTAssertEqual(m.normal[3 * (4 * n + 4) + 2], 1.0, accuracy: 0.01)
         XCTAssertLessThan(m.normal[3 * (4 * n + 8) + 2], 0.99)
+        XCTAssertEqual(m.sharpAlbedo.count, n * n * 3)
+        XCTAssertEqual(m.sharpNormal.count, n * n * 3)
     }
 
     /// Material preview alignment: drifted views of a plank-like texture are shifted back into place,
@@ -436,6 +438,10 @@ final class CoreTests: XCTestCase {
         XCTAssertLessThan(ea, 0.03)
         XCTAssertLessThan(ea, ep * 0.6, "aligned \(ea) vs plain \(ep)")
         XCTAssertGreaterThan(aligned.alignShift, 0)
+        // featureless views (noise only): no shift is trusted, so nothing gets smeared around
+        let flat = (0..<7).map { _ in (0..<(n * n * 3)).map { _ in 0.5 + Float.random(in: -0.01...0.01, using: &rng) } }
+        let fa = MaterialPreview.align(views: flat, n: n)
+        XCTAssertTrue(fa.shifts.allSatisfy { $0.dx == 0 && $0.dy == 0 }, "\(fa.shifts)")
     }
 
     /// Splat fusion: a floor seen from two poses lands at y = 0 with the right colour; PLY layout.

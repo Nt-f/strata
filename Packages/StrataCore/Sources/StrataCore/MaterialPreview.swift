@@ -83,6 +83,10 @@ public enum MaterialPreview {
         public var views: Int
         /// Median |shift| (texels) applied to line the views up; large values mean the ARKit poses drifted.
         public var alignShift: Double = 0
+        /// The single sharpest view (aligned, exposure-matched) and a normal map from it: detail the
+        /// median of many views softens. Same layout as albedo / normal.
+        public var sharpAlbedo: [Float] = []
+        public var sharpNormal: [Float] = []
     }
 
     // MARK: view alignment
@@ -222,6 +226,9 @@ public enum MaterialPreview {
     }
 
     /// Lines the views up with each other. Returns the shifted views and each view's shift.
+    /// Lowest correlation (high-passed luminance) for a shift to be applied.
+    public static let minMatch: Float = 0.12
+
     public static func align(views: [[Float]], n: Int, maxShift: Int = 32) -> (views: [[Float]], shifts: [(dx: Int, dy: Int)]) {
         guard views.count >= 2 else { return (views, views.map { _ in (0, 0) }) }
         let lums = views.map { luminance($0, n: n) }
@@ -234,7 +241,16 @@ public enum MaterialPreview {
                 return o
             }
             let ref = medianMap(current, count: n * n)
-            shifts = lums.map { shift(of: $0, onto: ref, n: n, maxShift: maxShift) }
+            let hpRef = highPass(ref, w: n, r: 3)
+            shifts = lums.map { l in
+                let s = shift(of: l, onto: ref, n: n, maxShift: maxShift)
+                guard s.dx != 0 || s.dy != 0 else { return s }
+                // only trust a shift that clearly matches better than none: on fine, low-contrast surfaces
+                // (painted wood, laminate) the correlation peak can be noise, and a wrong shift blurs the median
+                let hl = highPass(l, w: n, r: 3)
+                let best = ncc(hpRef, hl, m: n, dx: s.dx, dy: s.dy), none = ncc(hpRef, hl, m: n, dx: 0, dy: 0)
+                return best >= minMatch && best > none + 0.02 ? s : (dx: 0, dy: 0)
+            }
             // remove the common drift so the result stays centred on the sample square
             let mx = shifts.map(\.dx).sorted()[shifts.count / 2], my = shifts.map(\.dy).sorted()[shifts.count / 2]
             shifts = shifts.map { (dx: $0.dx - mx, dy: $0.dy - my) }
@@ -286,13 +302,32 @@ public enum MaterialPreview {
         }
         // the highlight ratio is noisy per texel: keep only its broad variation (shiny vs matte areas)
         rough = boxBlur(rough, w: n, h: n, r: max(1, n / 32))
-        // height ≈ luminance (dark grooves/joints low), normal from central differences (wrapping at borders: clamp)
+        let normal = normalMap(lum: lum, n: n, strength: normalStrength)
+        // sharpest view: most fine detail (mean |high-pass| of luminance), exposure-matched
+        var bestK = 0, bestE: Float = -1
+        for k in 0..<V {
+            let hp = highPass(luminance(views[k], n: n), w: n, r: 2)
+            var e: Float = 0
+            for x in hp { e += abs(x) }
+            e *= gain[k]
+            if e > bestE { bestE = e; bestK = k }
+        }
+        let sharp = views[bestK].map { $0 * gain[bestK] }
+        let sharpNormal = normalMap(lum: luminance(sharp, n: n), n: n, strength: normalStrength)
+        var maps = Maps(n: n, albedo: albedo, roughness: rough, normal: normal, views: V, alignShift: alignShift)
+        maps.sharpAlbedo = sharp
+        maps.sharpNormal = sharpNormal
+        return maps
+    }
+
+    /// Tangent-space normal map (encoded 0…1) treating luminance as height (dark grooves/joints low).
+    public static func normalMap(lum: [Float], n: Int, strength: Float) -> [Float] {
         var normal = [Float](repeating: 0, count: n * n * 3)
         func L(_ x: Int, _ y: Int) -> Float { lum[min(n - 1, max(0, y)) * n + min(n - 1, max(0, x))] }
         for y in 0..<n {
             for x in 0..<n {
-                let dx = (L(x + 1, y) - L(x - 1, y)) * normalStrength
-                let dy = (L(x, y + 1) - L(x, y - 1)) * normalStrength
+                let dx = (L(x + 1, y) - L(x - 1, y)) * strength
+                let dy = (L(x, y + 1) - L(x, y - 1)) * strength
                 var nx = -dx, ny = dy, nz: Float = 1          // texture +y is down; tangent +y is up
                 let l = (nx * nx + ny * ny + nz * nz).squareRoot()
                 nx /= l; ny /= l; nz /= l
@@ -300,7 +335,8 @@ public enum MaterialPreview {
                 normal[3 * t] = nx * 0.5 + 0.5; normal[3 * t + 1] = ny * 0.5 + 0.5; normal[3 * t + 2] = nz * 0.5 + 0.5
             }
         }
-        return Maps(n: n, albedo: albedo, roughness: rough, normal: normal, views: V, alignShift: alignShift)
+        return normal
+
     }
 
     /// 8-bit sRGB bytes for an RGB or gray float map.

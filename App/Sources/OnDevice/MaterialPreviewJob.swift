@@ -93,6 +93,10 @@ enum MaterialPreviewJob {
         try writePNG(MaterialPreview.srgb8(maps.albedo), n: n, channels: 3, to: d.appendingPathComponent("albedo.png"))
         try writePNG(MaterialPreview.srgb8(maps.roughness, gamma: false), n: n, channels: 1, to: d.appendingPathComponent("roughness.png"))
         try writePNG(MaterialPreview.srgb8(maps.normal, gamma: false), n: n, channels: 3, to: d.appendingPathComponent("normal.png"))
+        if !maps.sharpAlbedo.isEmpty {
+            try writePNG(MaterialPreview.srgb8(maps.sharpAlbedo), n: n, channels: 3, to: d.appendingPathComponent("albedo_sharp.png"))
+            try writePNG(MaterialPreview.srgb8(maps.sharpNormal, gamma: false), n: n, channels: 3, to: d.appendingPathComponent("normal_sharp.png"))
+        }
         let info: [String: Any] = ["views": maps.views, "size_m": size, "texels": n, "method": "on-device preview: views aligned (NCC shifts), median albedo, smoothed highlight-ratio roughness, luminance normal",
                                    "align_shift_texels_median": maps.alignShift,
                                    "note": "preview only; the PC material.py fit is the real one", "created": ISO8601DateFormatter().string(from: Date())]
@@ -140,73 +144,206 @@ enum MaterialPreviewJob {
     }
 }
 
-/// The preview maps + a lit floor patch wearing them.
+/// How the preview is shown, chosen by the user; saved next to the maps (ondevice/material/look.json)
+/// so the choices stay, and so the PC can read the intended tile size and pattern direction.
+struct MaterialLook: Codable, Equatable {
+    var source = "blend"          // "blend" (median of all views) | "sharp" (sharpest single view)
+    var rotation = 0.0            // degrees, pattern direction on the patch
+    var tileCm = 30.0             // real size of one tile of the texture
+    var light = 1.0               // preview light, 0.2…2
+    var shine = true              // use the roughness map
+    var bumps = true              // use the normal map
+
+    static func url(_ dir: URL) -> URL { dir.appendingPathComponent("look.json") }
+    static func load(_ dir: URL, sampleCm: Double) -> MaterialLook {
+        if let d = try? Data(contentsOf: url(dir)), let l = try? JSONDecoder().decode(MaterialLook.self, from: d) { return l }
+        var l = MaterialLook()
+        l.tileCm = sampleCm
+        return l
+    }
+    func save(_ dir: URL) {
+        let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try? e.encode(self).write(to: MaterialLook.url(dir))
+    }
+}
+
+/// The preview maps, a lit floor patch wearing them, and the controls.
 struct MaterialPreviewImages: View {
     let folder: URL
     @ObservedObject private var jobs = Jobs.shared
     var body: some View {
         let d = MaterialPreviewJob.dir(folder)
         if FileManager.default.fileExists(atPath: d.appendingPathComponent("albedo.png").path) {
-            VStack(alignment: .leading, spacing: 8) {
-                MaterialSphere(dir: d).frame(height: 220).clipShape(RoundedRectangle(cornerRadius: 12))
-                HStack(spacing: 6) {
-                    ForEach(["albedo", "roughness", "normal"], id: \.self) { m in
-                        VStack(spacing: 2) {
-                            if let ui = UIImage(contentsOfFile: d.appendingPathComponent("\(m).png").path) {
-                                Image(uiImage: ui).resizable().aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 6))
-                            }
-                            Text(m).font(.caption2)
-                        }
-                    }
-                }
-            }
-            .id(jobs.job(folder, "materialpreview")?.status ?? "")
+            MaterialPreviewPanel(dir: d)
+                .id(jobs.job(folder, "materialpreview")?.status ?? "")
         }
     }
 }
 
-/// The preview maps on a flat patch (2×2 repeats of the sample, tilted like a floor seen while
-/// standing) under a light that circles, so colour, shine and bumps all show. A sphere pinches a flat
-/// texture at its poles, which made every sample look like a pinwheel.
-struct MaterialSphere: UIViewRepresentable {
+struct MaterialPreviewPanel: View {
     let dir: URL
+    @State private var look = MaterialLook()
+    @State private var sampleCm = 30.0
+    @State private var hasSharp = false
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MaterialPatchView(dir: dir, look: look)
+                .frame(height: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            if loaded { controls }
+            maps
+        }
+        .onAppear(perform: load)
+        .onChange(of: look) { _, l in l.save(dir) }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasSharp {
+                Picker("Texture", selection: $look.source) {
+                    Text("Blend of all views").tag("blend")
+                    Text("Sharpest photo").tag("sharp")
+                }
+                .pickerStyle(.segmented)
+            }
+            row("sun.max", "Light") { Slider(value: $look.light, in: 0.2...2) }
+            row("rotate.right", "Turn \(Int(look.rotation))°") {
+                HStack {
+                    Slider(value: $look.rotation, in: -180...180, step: 1)
+                    Button("90°") { look.rotation = look.rotation >= 90 ? look.rotation - 270 : look.rotation + 90 }
+                        .buttonStyle(.bordered).font(.caption)
+                }
+            }
+            row("ruler", "Tile \(Int(look.tileCm)) cm") { Slider(value: $look.tileCm, in: 5...200, step: 1) }
+            HStack {
+                Toggle("Shine", isOn: $look.shine)
+                Toggle("Bumps", isOn: $look.bumps)
+            }
+            .font(.callout)
+            Text("Sample measured \(Int(sampleCm.rounded())) cm across. Drag the preview to look around.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func row<C: View>(_ icon: String, _ label: String, @ViewBuilder _ c: () -> C) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).frame(width: 20)
+            Text(label).font(.caption.monospacedDigit()).frame(width: 84, alignment: .leading)
+            c()
+        }
+    }
+
+    private var maps: some View {
+        HStack(spacing: 6) {
+            ForEach(MaterialPatchView.files(look), id: \.self) { f in
+                VStack(spacing: 2) {
+                    if let ui = UIImage(contentsOfFile: dir.appendingPathComponent(f).path) {
+                        Image(uiImage: ui).resizable().aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    Text(MaterialPatchView.label(f)).font(.caption2)
+                }
+            }
+        }
+    }
+
+    private func load() {
+        if let d = try? Data(contentsOf: dir.appendingPathComponent("preview.json")),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let m = (j["size_m"] as? NSNumber)?.doubleValue {
+            sampleCm = m * 100
+        }
+        hasSharp = FileManager.default.fileExists(atPath: dir.appendingPathComponent("albedo_sharp.png").path)
+        look = MaterialLook.load(dir, sampleCm: sampleCm)
+        if !hasSharp { look.source = "blend" }
+        loaded = true
+    }
+}
+
+/// The maps on a 1.2 m floor patch, tilted like a floor seen while standing, under a soft light that
+/// circles so shine and bumps show.
+struct MaterialPatchView: UIViewRepresentable {
+    let dir: URL
+    let look: MaterialLook
+    static let patchM = 1.2
+
+    static func files(_ l: MaterialLook) -> [String] {
+        let sharp = l.source == "sharp"
+        return [sharp ? "albedo_sharp.png" : "albedo.png", "roughness.png", sharp ? "normal_sharp.png" : "normal.png"]
+    }
+    static func label(_ f: String) -> String {
+        f.hasPrefix("albedo") ? "colour" : f.hasPrefix("rough") ? "roughness" : "normal"
+    }
+
+    final class Coord {
+        let material = SCNMaterial()
+        let key = SCNLight(), fill = SCNLight()
+        var shown: [String] = []
+    }
+    func makeCoordinator() -> Coord { Coord() }
+
     func makeUIView(context: Context) -> SCNView {
+        let c = context.coordinator
         let v = SCNView()
         v.backgroundColor = .black
         v.allowsCameraControl = true
         v.autoenablesDefaultLighting = false
         v.antialiasingMode = .multisampling4X
         let s = SCNScene()
-        let g = SCNPlane(width: 2, height: 2)
-        let m = SCNMaterial()
-        m.lightingModel = .physicallyBased
-        m.diffuse.contents = UIImage(contentsOfFile: dir.appendingPathComponent("albedo.png").path)
-        m.roughness.contents = UIImage(contentsOfFile: dir.appendingPathComponent("roughness.png").path)
-        m.normal.contents = UIImage(contentsOfFile: dir.appendingPathComponent("normal.png").path)
-        m.metalness.contents = 0.0
-        for p in [m.diffuse, m.roughness, m.normal] {
+        let g = SCNPlane(width: CGFloat(Self.patchM), height: CGFloat(Self.patchM))
+        c.material.lightingModel = .physicallyBased
+        c.material.metalness.contents = 0.0
+        for p in [c.material.diffuse, c.material.roughness, c.material.normal] {
             p.wrapS = .repeat; p.wrapT = .repeat
-            p.contentsTransform = SCNMatrix4MakeScale(2, 2, 1)
             p.mipFilter = .linear
         }
-        g.materials = [m]
+        g.materials = [c.material]
         let patch = SCNNode(geometry: g)
-        patch.eulerAngles = SCNVector3(-Float.pi / 2 * 0.62, 0, 0)          // tilted away, like a floor ahead of you
+        patch.eulerAngles = SCNVector3(-Float.pi / 2 * 0.62, 0, 0)
         s.rootNode.addChildNode(patch)
-        // a light circling the patch: highlights sweep across, so shine (roughness) is visible
         let orbit = SCNNode()
-        let key = SCNNode(); key.light = SCNLight(); key.light?.type = .omni; key.light?.intensity = 900
-        key.position = SCNVector3(1.2, 1.0, 1.2)
+        let key = SCNNode(); key.light = c.key; c.key.type = .omni
+        key.position = SCNVector3(0.8, 0.9, 0.8)
         orbit.addChildNode(key)
-        orbit.runAction(.repeatForever(.rotateBy(x: 0, y: CGFloat.pi * 2, z: 0, duration: 6)))
+        orbit.runAction(.repeatForever(.rotateBy(x: 0, y: CGFloat.pi * 2, z: 0, duration: 8)))
         s.rootNode.addChildNode(orbit)
-        let amb = SCNNode(); amb.light = SCNLight(); amb.light?.type = .ambient; amb.light?.intensity = 300
+        let amb = SCNNode(); amb.light = c.fill; c.fill.type = .ambient
         s.rootNode.addChildNode(amb)
-        let cam = SCNNode(); cam.camera = SCNCamera(); cam.position = SCNVector3(0, 0.15, 2.4)
+        let cam = SCNNode(); cam.camera = SCNCamera(); cam.position = SCNVector3(0, 0.1, 1.45)
         s.rootNode.addChildNode(cam)
         v.scene = s
         v.pointOfView = cam
+        apply(c)
         return v
     }
-    func updateUIView(_ v: SCNView, context: Context) {}
+
+    func updateUIView(_ v: SCNView, context: Context) { apply(context.coordinator) }
+
+    private func apply(_ c: Coord) {
+        let f = Self.files(look)
+        if c.shown != f {
+            c.shown = f
+            c.material.diffuse.contents = UIImage(contentsOfFile: dir.appendingPathComponent(f[0]).path)
+        }
+        if look.shine {
+            c.material.roughness.contents = UIImage(contentsOfFile: dir.appendingPathComponent(f[1]).path)
+        } else {
+            c.material.roughness.contents = NSNumber(value: 0.85)
+        }
+        if look.bumps {
+            c.material.normal.contents = UIImage(contentsOfFile: dir.appendingPathComponent(f[2]).path)
+        } else {
+            c.material.normal.contents = nil
+        }
+        // tiles across the patch, then the pattern turned about the patch centre
+        let reps = Float(Self.patchM * 100 / max(1, look.tileCm))
+        var t = SCNMatrix4MakeTranslation(-0.5, -0.5, 0)
+        t = SCNMatrix4Mult(t, SCNMatrix4MakeRotation(Float(look.rotation * .pi / 180), 0, 0, 1))
+        t = SCNMatrix4Mult(t, SCNMatrix4MakeScale(reps, reps, 1))
+        for p in [c.material.diffuse, c.material.roughness, c.material.normal] { p.contentsTransform = t }
+        // soft enough that light materials (white oak, pale tile) don't burn out at the default
+        c.key.intensity = CGFloat(380 * look.light)
+        c.fill.intensity = CGFloat(160 * look.light)
+    }
 }
