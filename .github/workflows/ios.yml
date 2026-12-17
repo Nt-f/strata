@@ -67,7 +67,8 @@ jobs:
     runs-on: xcode-27          # GitHub's macOS 27 image with Xcode 27.x and the iOS 27 SDKs
     timeout-minutes: 45
     env:
-      HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
+      # pull requests only compile (unsigned): every signed archive uses up a development certificate
+      HAS_SIGNING: ${{ github.event_name != 'pull_request' && secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
       BUNDLE_ID: ${{ vars.BUNDLE_ID || 'xyz.nt-wrks.strata' }}
     steps:
       - uses: actions/checkout@v6
@@ -90,6 +91,17 @@ jobs:
           xcodebuild -project Strata.xcodeproj -scheme Strata -configuration Release \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO \
             PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" build 2>&1 | tee build.log | ci/filter.sh
+
+      - name: Revoke old development certificates
+        if: env.HAS_SIGNING == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          # each fresh runner makes a new development certificate; Apple caps how many may exist
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey.p8" python3 ci/revoke_dev_certs.py
 
       - name: Archive (signed, cloud-managed)
         if: env.HAS_SIGNING == 'true'
