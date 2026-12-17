@@ -147,6 +147,28 @@ final class ProjectStore: ObservableObject {
         refresh()
     }
 
+    /// Renames an asset: its display name lives in capture.json (and a material's label in material.json).
+    func renameAsset(_ p: ProjectItem, id: String, to name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let folder = p.url.appendingPathComponent("assets").appendingPathComponent(id)
+        edit(folder.appendingPathComponent("capture.json")) { o in
+            o["name"] = clean
+            if var pb = o["project"] as? [String: Any] { pb["name"] = clean; o["project"] = pb }
+        }
+        edit(folder.appendingPathComponent("material.json")) { o in o["label"] = clean }
+        reconcile(p)
+        refresh()
+    }
+
+    private func edit(_ u: URL, _ change: (inout [String: Any]) -> Void) {
+        guard let d = try? Data(contentsOf: u), var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return }
+        change(&o)
+        if let out = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: u, options: .atomic)
+        }
+    }
+
     func deleteAsset(_ p: ProjectItem, id: String) {
         try? FileManager.default.removeItem(at: p.url.appendingPathComponent("assets").appendingPathComponent(id))
         reconcile(p)

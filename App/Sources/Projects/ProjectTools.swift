@@ -91,6 +91,9 @@ final class ObjectTool: ObservableObject {
     @Published var box: UprightBox?
     @Published var category = "table"
     @Published private(set) var meshTriangles = 0
+    /// True once the user has confirmed the box: it stops refitting (no jumping while scanning) and
+    /// exactly this box is saved. Size nudges also lock it.
+    @Published private(set) var locked = false
     let node = SCNNode()
     private let fitQ = DispatchQueue(label: "strata.boxfit", qos: .userInitiated)
     private var fitting = false
@@ -99,6 +102,7 @@ final class ObjectTool: ObservableObject {
     private var lockedBox: UprightBox?
     private var lockedSeed: SIMD3<Float>?
     private var lockedCategory = "table"
+    private var lockedFlag = false
     static let radius = 1.5
 
     static let categories = ["table", "desk", "chair", "sofa", "bed", "shelf", "cabinet", "dresser", "lamp",
@@ -108,8 +112,8 @@ final class ObjectTool: ObservableObject {
 
     func reset() {
         generation += 1
-        seed = nil; box = nil; meshTriangles = 0
-        lock.lock(); lockedSeed = nil; lockedBox = nil; lock.unlock()
+        seed = nil; box = nil; meshTriangles = 0; locked = false
+        lock.lock(); lockedSeed = nil; lockedBox = nil; lockedFlag = false; lock.unlock()
         node.childNodes.forEach { $0.removeFromParentNode() }
     }
 
@@ -119,7 +123,8 @@ final class ObjectTool: ObservableObject {
         lastFit = .distantPast
         meshTriangles = 0
         seed = h.point
-        lock.lock(); lockedSeed = h.point; lockedBox = nil; lock.unlock()
+        locked = false
+        lock.lock(); lockedSeed = h.point; lockedBox = nil; lockedFlag = false; lock.unlock()
         box = nil
         node.childNodes.forEach { $0.removeFromParentNode() }
         let m = SceneTap.marker(color: .systemYellow)
@@ -142,10 +147,11 @@ final class ObjectTool: ObservableObject {
         lastFit = Date()
         fitting = true
         let gen = generation
+        let frozen: UprightBox? = locked ? box : nil
         fitQ.async {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
-            let pts = MeshSampler.points(anchors, center: s, radius: Self.radius)
-            let b = BoxFitter.fit(points: pts, seed: s, radius: Self.radius)
+            let pts = frozen == nil ? MeshSampler.points(anchors, center: s, radius: Self.radius) : []
+            let b = frozen ?? BoxFitter.fit(points: pts, seed: s, radius: Self.radius)
             var cropped: ObjectMesh?
             if let b {
                 let (V, F) = ObjectTool.sceneMesh(anchors, near: seed, radius: Float(Self.radius))
@@ -155,9 +161,11 @@ final class ObjectTool: ObservableObject {
             DispatchQueue.main.async {
                 self.fitting = false
                 guard let b, gen == self.generation else { return }
-                self.box = b
-                self.lock.lock(); self.lockedBox = b; self.lock.unlock()
-                self.show(b)
+                if !self.locked {
+                    self.box = b
+                    self.lock.lock(); self.lockedBox = b; self.lock.unlock()
+                    self.show(b)
+                }
                 self.meshTriangles = cropped?.faces.count ?? 0
                 self.node.childNodes.filter { $0.name == "mesh" }.forEach { $0.removeFromParentNode() }
                 if let geo { let n = SCNNode(geometry: geo); n.name = "mesh"; self.node.addChildNode(n) }
@@ -179,6 +187,40 @@ final class ObjectTool: ObservableObject {
         n.simdPosition = SIMD3<Float>(Float(b.center[0]), Float(b.center[1]), Float(b.center[2]))
         n.simdEulerAngles = SIMD3<Float>(0, Float(b.yaw), 0)     // right-handed about +Y, as in FORMAT.md
         node.addChildNode(n)
+    }
+
+    /// Freezes the current box: it is what gets saved.
+    func lockBox() {
+        guard box != nil else { return }
+        locked = true
+        lock.lock(); lockedFlag = true; lock.unlock()
+    }
+
+    /// Grows or shrinks the box (metres) along width (0), height (1) or depth (2); it stays on its support.
+    func nudge(axis: Int, by d: Double, view: ARSCNView?) {
+        guard var b = box else { return }
+        b.size[axis] = max(0.05, b.size[axis] + d)
+        if axis == 1 { b.center[1] = b.supportY + b.size[1] / 2 }
+        box = b
+        locked = true
+        lock.lock(); lockedBox = b; lockedFlag = true; lock.unlock()
+        show(b)
+        generation += 1
+        lastFit = .distantPast
+        refit(view)            // re-cut the preview mesh with the new box
+    }
+
+    /// Turns the box about the vertical axis (radians).
+    func rotate(by a: Double, view: ARSCNView?) {
+        guard var b = box else { return }
+        b.yaw += a
+        box = b
+        locked = true
+        lock.lock(); lockedBox = b; lockedFlag = true; lock.unlock()
+        show(b)
+        generation += 1
+        lastFit = .distantPast
+        refit(view)
     }
 
     var dimsText: String? {
@@ -242,11 +284,11 @@ final class ObjectTool: ObservableObject {
     /// Recorder queue: object.json right away (box from the last live fit, refined once if cheap); the
     /// object's mesh files are cut and exported afterwards in the background so the save never waits on them.
     func finish(folder: URL, anchors: [ARMeshAnchor]) {
-        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; lock.unlock()
+        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; let userBox = lockedFlag; lock.unlock()
         let t0 = Date()
-        var o: [String: Any] = ["category": cat, "fit_source": "scene-mesh", "fitted_at": Naming.iso(Date())]
+        var o: [String: Any] = ["category": cat, "fit_source": userBox ? "user-confirmed" : "scene-mesh", "fitted_at": Naming.iso(Date())]
         o["seed"] = seed.map(SceneTap.vec) ?? NSNull()
-        if let seed, !anchors.isEmpty {
+        if !userBox, let seed, !anchors.isEmpty {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
             if let b = BoxFitter.fit(points: MeshSampler.points(anchors, center: s, radius: Self.radius), seed: s, radius: Self.radius) { box = b }
         }
@@ -421,6 +463,18 @@ final class MaterialTool: ObservableObject {
     var near: Double { 0.25 }
     var far: Double { Double(guideDistance) * 2.2 }
 
+    /// Clears the sample square for the next sample.
+    func reset() {
+        origin = nil
+        covered = []
+        distance = nil
+        current = nil
+        next = nil
+        node.childNodes.forEach { $0.removeFromParentNode() }
+        beacons = []
+        line = nil
+    }
+
     func tap(_ view: ARSCNView?, at p: CGPoint) {
         guard let h = SceneTap.hit(view, at: p), let cam = view?.session.currentFrame?.camera.transform else { return }
         let n = h.normal
@@ -577,39 +631,5 @@ final class MaterialTool: ObservableObject {
         lock.lock(); var o = snapshot; lock.unlock()
         o["torch"] = torch
         SceneTap.writeJSON(o, to: folder.appendingPathComponent("material.json"))
-    }
-}
-
-/// Top-down dial of the nine viewing positions around the sample: centre = overhead, ring = the
-/// eight sides. Green = done, yellow = next, white dot = where the phone is now.
-struct MaterialDial: View {
-    @ObservedObject var tool: MaterialTool
-    var body: some View {
-        Canvas { ctx, size in
-            let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let R = min(size.width, size.height) / 2 - 2, r0 = R * 0.33
-            func color(_ b: Int) -> Color {
-                tool.covered.contains(b) ? .green : b == tool.next ? .yellow : .white.opacity(0.25)
-            }
-            for s in 0..<8 {
-                // screen: +u to the right, +v up (angles counter-clockwise)
-                let a0 = -Double(s) * .pi / 4, a1 = a0 - .pi / 4
-                var p = Path()
-                p.addArc(center: c, radius: R, startAngle: .radians(a0), endAngle: .radians(a1), clockwise: true)
-                p.addArc(center: c, radius: r0 + 2, startAngle: .radians(a1), endAngle: .radians(a0), clockwise: false)
-                p.closeSubpath()
-                ctx.fill(p, with: .color(color(s + 1)))
-                ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 1)
-            }
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - r0, y: c.y - r0, width: 2 * r0, height: 2 * r0)), with: .color(color(0)))
-            if let az = tool.camAz, let t = tool.camTilt {
-                let rr = min(1, t / 65) * Double(R)
-                let a = -az * .pi / 180
-                let p = CGPoint(x: c.x + CGFloat(cos(a) * rr), y: c.y + CGFloat(sin(a) * rr))
-                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.white))
-                ctx.stroke(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.black), lineWidth: 1.5)
-            }
-        }
-        .frame(width: 84, height: 84)
     }
 }

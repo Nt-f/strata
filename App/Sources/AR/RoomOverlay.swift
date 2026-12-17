@@ -4,7 +4,7 @@ import SceneKit
 import SwiftUI
 
 /// Live RoomPlan model drawn in AR (walls, doors, windows, openings as tinted panels; furniture as
-/// wireframe boxes) plus a top-down minimap. Colours are listed in `Legend`.
+/// wireframe boxes) plus a top-down minimap. Colours are explained in HelpSheet.
 final class RoomOverlay: ObservableObject {
     struct Seg { var a: CGPoint; var b: CGPoint; var kind: String }
     struct Box { var corners: [CGPoint] }
@@ -247,54 +247,6 @@ struct MiniMap: View {
     }
 }
 
-/// What the colours on screen mean.
-struct Legend: View {
-    var kind: String = "ar"          // ar | object | fixture | material
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Legend").font(.caption.bold())
-            row(dots: [.red, .yellow, .green], "Coverage dots: red = seen from few directions, green = well covered (aim for green everywhere)")
-            row(.yellow, "Arrow: the nearest area that still needs coverage")
-            row(Color(UIColor.systemBlue), "RoomPlan wall")
-            row(Color(UIColor.systemOrange), "Door")
-            row(Color(UIColor.systemCyan), "Window")
-            row(Color(UIColor.systemPurple), "Opening")
-            row(.white, "Furniture box (RoomPlan)")
-            row(.yellow, "Small yellow pyramids: where photos were taken")
-            Text("LiDAR mesh (grid button)").font(.caption.bold()).padding(.top, 2)
-            row(dots: [Color(red: 0.2, green: 0.45, blue: 1), Color(red: 0.55, green: 0.35, blue: 0.2), Color(red: 0.9, green: 0.9, blue: 1)], "wall · floor · ceiling")
-            row(dots: [Color(red: 1, green: 0.8, blue: 0.1), Color(red: 0.95, green: 0.3, blue: 0.65), Color(red: 0.2, green: 0.9, blue: 0.95), Color(red: 1, green: 0.55, blue: 0.1)], "table · seat · window · door")
-            if kind == "object" { row(.yellow, "Fitted object box (your scan) and the tapped point") }
-            if kind == "fixture" {
-                row(Color(UIColor.systemTeal), "Fixture position")
-                row(Color(UIColor.systemPink), "Measurement points")
-            }
-            if kind == "material" { row(.green, "Material sample square (tapped surface)") }
-            row(dots: [.green, .yellow, .red], "Speed bar: green = good, yellow = careful, red = too fast (blur / tracking loss)")
-            Text("Status chips").font(.caption.bold()).padding(.top, 2)
-            row(.green, "OK (tracking, LiDAR, in room frame)")
-            row(.yellow, "Aligning to the room scan")
-            row(.orange, "Warning (low light, dropped frames, not aligned)")
-            row(.red, "Problem (no depth, too fast, hot)")
-            row(.teal, "RoomPlan progress")
-            row(.purple, "Loop-closure prompt")
-            row(.blue, "Info (exposure locked, saved)")
-        }
-        .padding(10)
-        .frame(maxWidth: 300, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private func row(_ c: Color, _ t: String) -> some View { row(dots: [c], t) }
-    private func row(dots: [Color], _ t: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            HStack(spacing: 2) { ForEach(Array(dots.enumerated()), id: \.offset) { Circle().fill($0.element).frame(width: 9, height: 9) } }
-                .frame(width: 32, alignment: .leading).padding(.top, 2)
-            Text(t).font(.caption2)
-        }
-    }
-}
-
 /// Live LiDAR mesh coloured by ARKit classification (room overview without RoomPlan).
 final class LiveMesh {
     let node = SCNNode()
@@ -407,56 +359,4 @@ final class StillMarkers {
     }
 
     func clear() { node.childNodes.forEach { $0.removeFromParentNode() } }
-}
-
-/// Top-right controls shared by the AR screens: legend button, RoomPlan overlay toggle, minimap.
-/// Also keeps the overlay node attached to the AR scene and fed from the recorder.
-struct ARSideHUD: View {
-    @ObservedObject var rec: ARRecorder
-    @ObservedObject var overlay: RoomOverlay
-    var legendKind = "ar"
-    @State private var showLegend = false
-    @State private var markers = StillMarkers()
-    @State private var liveMesh = LiveMesh()
-    @State private var meshOn = false
-    private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            HStack(spacing: 8) {
-                if rec.hud.room != nil {
-                    Button { overlay.visible.toggle() } label: {
-                        Image(systemName: overlay.visible ? "eye" : "eye.slash")
-                            .font(.title3).padding(8).background(.ultraThinMaterial, in: Circle())
-                    }
-                }
-                Button { meshOn.toggle(); liveMesh.enabled = meshOn } label: {
-                    Image(systemName: meshOn ? "square.grid.3x3.fill" : "square.grid.3x3")
-                        .font(.title3).padding(8).background(.ultraThinMaterial, in: Circle())
-                }
-                Button { showLegend.toggle() } label: {
-                    Image(systemName: showLegend ? "xmark" : "questionmark")
-                        .font(.title3.bold()).frame(width: 22, height: 22).padding(8).background(.ultraThinMaterial, in: Circle())
-                }
-            }
-            if showLegend { Legend(kind: legendKind) }
-            if rec.hud.room != nil && overlay.visible && !showLegend {
-                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                    MiniMap(overlay: overlay, camera: rec.session?.currentFrame?.camera.transform)
-                }
-            }
-        }
-        .onAppear {
-            rec.onRoomUpdate = { [weak overlay] room in overlay?.update(room) }
-            let m = markers
-            rec.onStill = { t in m.add(t) }
-        }
-        .onReceive(tick) { _ in
-            if overlay.node.parent == nil, let root = rec.view?.scene.rootNode { root.addChildNode(overlay.node) }
-            if markers.node.parent == nil, let root = rec.view?.scene.rootNode { root.addChildNode(markers.node) }
-            if liveMesh.node.parent == nil, let root = rec.view?.scene.rootNode { root.addChildNode(liveMesh.node) }
-            liveMesh.update(rec.session?.currentFrame)
-        }
-        .onChange(of: rec.state) { _, s in if s == .recording { overlay.clear(); markers.clear() } }
-    }
 }

@@ -83,67 +83,118 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             Diagnostics.log("rig: no supported wide+ultra pair")
             return
         }
-        let wide = pair.wide, ultra = pair.ultra
-        let lidar: AVCaptureDevice? = wide.deviceType == .builtInLiDARDepthCamera ? wide : nil
-        Diagnostics.log("rig: using \(wide.deviceType.rawValue) + \(ultra.deviceType.rawValue)")
-        wideDev = wide
-        ultraDev = ultra
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        do {
-            let wantDepth = lidar != nil && settings.rigRecordDepth
-            try pickFormat(wide, maxWidth: 1920, depth: wantDepth)
-            try pickFormat(ultra, maxWidth: 1920, depth: false)
-            let wIn = try AVCaptureDeviceInput(device: wide)
-            let uIn = try AVCaptureDeviceInput(device: ultra)
-            guard session.canAddInput(wIn), session.canAddInput(uIn) else { throw RigError("cannot add camera inputs") }
-            session.addInputWithNoConnections(wIn)
-            session.addInputWithNoConnections(uIn)
-            for o in [wideOut, ultraOut] {
-                o.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
-                o.alwaysDiscardsLateVideoFrames = true
-                guard session.canAddOutput(o) else { throw RigError("cannot add video output") }
-                session.addOutputWithNoConnections(o)
-            }
-            try connect(wIn, wide, .video, to: wideOut)
-            try connect(uIn, ultra, .video, to: ultraOut)
-            wideInput = wIn
-            connectPreview(wIn, wide)
-            hasDepth = false
-            if wantDepth, session.canAddOutput(depthOut) {
-                session.addOutputWithNoConnections(depthOut)
-                depthOut.isFilteringEnabled = false
-                depthOut.alwaysDiscardsLateDepthData = true
-                if (try? connect(wIn, wide, .depthData, to: depthOut)) != nil { hasDepth = true }
-            }
-            if hasDepth {
-                sync = AVCaptureDataOutputSynchronizer(dataOutputs: [wideOut, depthOut])
-                sync?.setDelegate(self, queue: q)
-            } else {
-                wideOut.setSampleBufferDelegate(self, queue: q)
-            }
-            ultraOut.setSampleBufferDelegate(self, queue: uq)
-            // hardwareCost is only meaningful once inputs and connections exist: step formats down until it fits
-            for maxW in [1440, 1280, 960, 640] where session.hardwareCost > 1.0 {
-                try pickFormat(wide, maxWidth: maxW, depth: hasDepth)
-                try pickFormat(ultra, maxWidth: maxW, depth: false)
-            }
-            if session.hardwareCost > 1.0 { throw RigError(String(format: "multi-camera hardware cost %.2f > 1 even at 640 px", session.hardwareCost)) }
-            configured = true
-            DispatchQueue.main.async { self.ready = true }
-            let wd = CMVideoFormatDescriptionGetDimensions(wide.activeFormat.formatDescription)
-            let ud = CMVideoFormatDescriptionGetDimensions(ultra.activeFormat.formatDescription)
-            post(status: "wide \(wd.width)×\(wd.height)\(hasDepth ? " + LiDAR" : "") · ultra \(ud.width)×\(ud.height) · cost \(String(format: "%.2f", session.hardwareCost))")
-        } catch {
-            post(status: "Rig setup failed: \(error.localizedDescription)")
-            Diagnostics.log("rig setup failed: \(error.localizedDescription)")
+        Diagnostics.logNow("rig: using \(pair.wide.deviceType.rawValue) + \(pair.ultra.deviceType.rawValue)")
+        wideDev = pair.wide
+        ultraDev = pair.ultra
+        let wantDepth = pair.wide.deviceType == .builtInLiDARDepthCamera && settings.rigRecordDepth
+        // AVFoundation throws Objective-C exceptions for configurations it rejects: catch them, and
+        // fall back to no LiDAR depth, then give up with a message instead of crashing the app.
+        var problem = attemptBuild(pair.wide, pair.ultra, depth: wantDepth)
+        if let p = problem, wantDepth {
+            Diagnostics.logNow("rig: setup with depth failed (\(p)); retrying without LiDAR depth")
+            teardown()
+            problem = attemptBuild(pair.wide, pair.ultra, depth: false)
         }
+        if let p = problem {
+            teardown()
+            post(status: "Rig setup failed: \(p)")
+            Diagnostics.logNow("rig setup failed: \(p)")
+            return
+        }
+        configured = true
+        DispatchQueue.main.async { self.ready = true }
+        let wd = CMVideoFormatDescriptionGetDimensions(pair.wide.activeFormat.formatDescription)
+        let ud = CMVideoFormatDescriptionGetDimensions(pair.ultra.activeFormat.formatDescription)
+        post(status: "wide \(wd.width)×\(wd.height)\(hasDepth ? " + LiDAR" : "") · ultra \(ud.width)×\(ud.height) · cost \(String(format: "%.2f", session.hardwareCost))")
+        Diagnostics.logNow("rig: configured (depth \(hasDepth))")
+    }
+
+    /// One configuration attempt. Returns what went wrong, or nil on success.
+    private func attemptBuild(_ wide: AVCaptureDevice, _ ultra: AVCaptureDevice, depth wantDepth: Bool) -> String? {
+        var failure: String?
+        let exception = StrataCatchException {
+            self.session.beginConfiguration()
+            do {
+                try self.configureSession(wide, ultra, depth: wantDepth)
+            } catch {
+                failure = error.localizedDescription
+            }
+            self.session.commitConfiguration()
+        }
+        return exception ?? failure
+    }
+
+    private func configureSession(_ wide: AVCaptureDevice, _ ultra: AVCaptureDevice, depth wantDepth: Bool) throws {
+        Diagnostics.logNow("rig: formats (depth \(wantDepth))")
+        try pickFormat(wide, maxWidth: 1920, depth: wantDepth)
+        try pickFormat(ultra, maxWidth: 1920, depth: false)
+        Diagnostics.logNow("rig: inputs")
+        let wIn = try AVCaptureDeviceInput(device: wide)
+        let uIn = try AVCaptureDeviceInput(device: ultra)
+        guard session.canAddInput(wIn), session.canAddInput(uIn) else { throw RigError("cannot add camera inputs") }
+        session.addInputWithNoConnections(wIn)
+        session.addInputWithNoConnections(uIn)
+        Diagnostics.logNow("rig: outputs")
+        for o in [wideOut, ultraOut] {
+            o.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+            o.alwaysDiscardsLateVideoFrames = true
+            guard session.canAddOutput(o) else { throw RigError("cannot add video output") }
+            session.addOutputWithNoConnections(o)
+        }
+        Diagnostics.logNow("rig: connections")
+        try connect(wIn, wide, .video, to: wideOut)
+        try connect(uIn, ultra, .video, to: ultraOut)
+        wideInput = wIn
+        Diagnostics.logNow("rig: preview")
+        connectPreview(wIn, wide)
+        hasDepth = false
+        if wantDepth, session.canAddOutput(depthOut) {
+            Diagnostics.logNow("rig: depth output")
+            session.addOutputWithNoConnections(depthOut)
+            depthOut.isFilteringEnabled = false
+            depthOut.alwaysDiscardsLateDepthData = true
+            if (try? connect(wIn, wide, .depthData, to: depthOut)) != nil { hasDepth = true }
+        }
+        if hasDepth {
+            sync = AVCaptureDataOutputSynchronizer(dataOutputs: [wideOut, depthOut])
+            sync?.setDelegate(self, queue: q)
+        } else {
+            sync = nil
+            wideOut.setSampleBufferDelegate(self, queue: q)
+        }
+        ultraOut.setSampleBufferDelegate(self, queue: uq)
+        // hardwareCost is only meaningful once inputs and connections exist: step formats down until it fits
+        for maxW in [1440, 1280, 960, 640] where session.hardwareCost > 1.0 {
+            Diagnostics.logNow(String(format: "rig: hardware cost %.2f, trying %d px", session.hardwareCost, maxW))
+            try pickFormat(wide, maxWidth: maxW, depth: hasDepth)
+            try pickFormat(ultra, maxWidth: maxW, depth: false)
+        }
+        if session.hardwareCost > 1.0 { throw RigError(String(format: "multi-camera hardware cost %.2f > 1 even at 640 px", session.hardwareCost)) }
+    }
+
+    /// Removes everything from the session (after a failed attempt).
+    private func teardown() {
+        let e = StrataCatchException {
+            self.session.beginConfiguration()
+            for c in self.session.connections { self.session.removeConnection(c) }
+            for i in self.session.inputs { self.session.removeInput(i) }
+            for o in self.session.outputs { self.session.removeOutput(o) }
+            self.session.commitConfiguration()
+        }
+        if let e { Diagnostics.logNow("rig: teardown: \(e)") }
+        sync = nil
+        hasDepth = false
+        wideInput = nil
+        previewConnected = false
     }
 
     private func connectPreview(_ input: AVCaptureDeviceInput, _ dev: AVCaptureDevice) {
         guard let layer = DispatchQueue.main.sync(execute: { () -> AVCaptureVideoPreviewLayer? in
             guard let l = self.previewLayer else { return nil }
-            l.setSessionWithNoConnection(self.session)
+            if let e = StrataCatchException({ l.setSessionWithNoConnection(self.session) }) {
+                Diagnostics.logNow("rig: preview layer: \(e)")
+                return nil
+            }
             return l
         }) else { Diagnostics.log("rig: no preview layer yet"); return }
         guard let port = input.ports(for: .video, sourceDeviceType: dev.deviceType, sourceDevicePosition: .back).first else { return }
@@ -193,11 +244,21 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             guard self.configured else { return }
             // the preview view can appear after the session was built: connect it late
             if !self.previewConnected, let wIn = self.wideInput, let dev = self.wideDev {
-                self.session.beginConfiguration()
-                self.connectPreview(wIn, dev)
-                self.session.commitConfiguration()
+                if let e = StrataCatchException({
+                    self.session.beginConfiguration()
+                    self.connectPreview(wIn, dev)
+                    self.session.commitConfiguration()
+                }) { Diagnostics.logNow("rig: late preview: \(e)") }
             }
-            if !self.session.isRunning { self.session.startRunning() }
+            Diagnostics.logNow("rig: starting session")
+            if !self.session.isRunning {
+                if let e = StrataCatchException({ self.session.startRunning() }) {
+                    Diagnostics.logNow("rig: start failed: \(e)")
+                    self.post(status: "Rig could not start: \(e)")
+                    DispatchQueue.main.async { self.ready = false }
+                    return
+                }
+            }
             Diagnostics.log("rig: running \(self.session.isRunning), preview \(self.previewConnected)")
         }
     }

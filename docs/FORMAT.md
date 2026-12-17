@@ -223,7 +223,8 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 ```json
 { "category": "table", "seed": [x,y,z],                 // tap point (project frame, metres)
   "box": { "center": [x,y,z], "size": [w,h,d], "yaw": rad, "supportY": y, "points": n } | null,
-  "fit_source": "scene-mesh", "fitted_at": "...",
+  "fit_source": "user-confirmed" | "scene-mesh", "fitted_at": "...",   // user-confirmed: the box the user
+                                                                       // approved/adjusted before scanning, saved as-is
   "scan": { "triangles": n, "vertices": n, "triangles_in": n, "support_dropped": n,
             "frame": "object CAD frame (Z up), millimetres", "files": ["object/scan_mm.ply", ...] } }
 ```
