@@ -22,7 +22,7 @@ extension AssetKind {
     var explanation: String {
         switch self {
         case .room: return "Walk around the room once. Gives the walls, doors, windows and floor plan, and every other capture lines up to it."
-        case .object: return "Furniture and other things in the room (table, sofa, lamp). A LiDAR scan around it; the object is cut out of the scan later."
+        case .object: return "Furniture and other things in the room (table, sofa, lamp). A detailed photo scan (Apple Object Capture), or a quick LiDAR scan for big pieces."
         case .fixture: return "Small things fixed to walls or ceiling: vents, outlets, switches, lights, smoke detectors. Saves where each one is plus 2 photos."
         case .photos: return "Ordinary photos taken in the room, each stored with where it was taken from."
         case .material: return "A surface's look (wood floor, painted wall, tiles) so it can be recreated: colour, shine and bumps."

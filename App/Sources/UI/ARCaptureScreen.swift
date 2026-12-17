@@ -150,6 +150,32 @@ final class ARCaptureModel: ObservableObject {
         start()
     }
 
+    /// Detailed object (Apple Object Capture): makes the asset folder (capture.json + object.json) and
+    /// releases the AR camera so Apple's session can take it. Returns (folder, name) to open it with.
+    func prepareDetailed() -> (folder: URL, name: String)? {
+        guard rec.state == .idle else { return nil }
+        let t = typedName.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { namer.setName(t) }
+        let name = namer.name
+        guard let folder = try? CaptureStore.shared.newCapture(name: name) else {
+            Diagnostics.log("detailed scan: couldn't create the asset folder")
+            return nil
+        }
+        var meta: [String: Any] = ["name": name, "started": Naming.iso(Date()), "finished": true,
+                                   "profile": "object", "capture": "object-capture"]
+        CaptureStore.shared.decorate(&meta, folder: folder)
+        SceneTap.writeJSON(meta, to: folder.appendingPathComponent("capture.json"))
+        SceneTap.writeJSON(["category": t.isEmpty ? "object" : t.lowercased(), "box": NSNull(), "seed": NSNull(),
+                            "fit_source": "none", "extract": "object-capture", "fitted_at": Naming.iso(Date()),
+                            "note": "Object Capture only: model in object/model_oc.usdz, its own frame (not placed in the room)"],
+                           to: folder.appendingPathComponent("object.json"))
+        rec.pause()
+        return (folder, name)
+    }
+
+    /// Lets go of the AR camera (before Object Capture takes over).
+    func releaseCamera() { rec.pause() }
+
     func start() {
         guard rec.state == .idle, rec.canStart else { return }
         saved = nil
@@ -372,6 +398,7 @@ struct ARCaptureContent: View {
                     Text("Small or detailed object? Object Capture handles those much better than LiDAR.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button {
+                        m.releaseCamera()
                         onDetailedScan(s.folder, s.name)
                     } label: {
                         Label("Add fine detail (Object Capture, ~2 min)", systemImage: "camera.viewfinder")
@@ -472,13 +499,24 @@ struct ARCaptureContent: View {
                 SpeedBar(ang: rec.hud.angSpeed, lin: rec.hud.linSpeed)
                 BigButton(title: "Finish & save", systemImage: "checkmark", color: .green) { m.save() }
             } else {
-                GuideText(step: "1 of 2", title: "What is it?", detail: "")
+                GuideText(step: nil, title: "What is it?", detail: "")
                 TextField("e.g. Desk lamp", text: $m.typedName)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.done)
-                Text("Aim the + at it, then press Start and walk around it. The object is cut out of the scan later.")
-                    .font(.callout)
-                BigButton(title: "Start scan", systemImage: "record.circle", color: .red, enabled: !startBlocked) { m.start() }
+                if DetailedScanModel.isSupported {
+                    Text("Detailed scan: Apple Object Capture, about 2 minutes. Fine detail and real textures.")
+                        .font(.callout)
+                    BigButton(title: "Start detailed scan", systemImage: "camera.viewfinder", color: .red) {
+                        if let d = m.prepareDetailed() { onDetailedScan(d.folder, d.name) }
+                    }
+                    SmallButton(title: "Quick LiDAR scan instead", systemImage: "record.circle") { if !startBlocked { m.start() } }
+                    Text("LiDAR is coarse (a few cm) but quick, and places the object in the room. Fine for big furniture.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Aim the + at it, then press Start and walk around it. The object is cut out of the scan later.")
+                        .font(.callout)
+                    BigButton(title: "Start scan", systemImage: "record.circle", color: .red, enabled: !startBlocked) { m.start() }
+                }
             }
         }
     }

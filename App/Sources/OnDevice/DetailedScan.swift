@@ -13,7 +13,7 @@ final class DetailedScanModel: ObservableObject {
     @Published var shots = 0
     @Published var passes = 1
     let maxShots: Int
-    let session: ObjectCaptureSession
+    @Published private(set) var session: ObjectCaptureSession
     let folder: URL
     private var tasks: [Task<Void, Never>] = []
     private var timer: Timer?
@@ -30,7 +30,16 @@ final class DetailedScanModel: ObservableObject {
     var images: URL { folder.appendingPathComponent("object/oc_images", isDirectory: true) }
     var checkpoint: URL { folder.appendingPathComponent("object/oc_checkpoint", isDirectory: true) }
 
+    /// Opens Apple's camera a moment after the AR screen let go of it (starting while ARKit still holds
+    /// the camera left the session stuck initializing), and gives up with a retry if it never gets ready.
     func start() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self?.begin()
+        }
+    }
+
+    private func begin() {
         let fm = FileManager.default
         try? fm.createDirectory(at: images, withIntermediateDirectories: true)
         try? fm.createDirectory(at: checkpoint, withIntermediateDirectories: true)
@@ -55,6 +64,22 @@ final class DetailedScanModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in if let self { self.shots = self.session.numberOfShotsTaken } }
         }
+        let attempt = session
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, self.session === attempt, case .starting = self.phase else { return }
+            Diagnostics.log("detailed scan: camera didn't start within 12 s")
+            self.phase = .failed("The camera didn't start. Tap Try again.")
+        }
+    }
+
+    /// A fresh session (one that never got ready can't be restarted).
+    func retry() {
+        stop()
+        session.cancel()
+        session = ObjectCaptureSession()
+        phase = .starting
+        start()
     }
 
     private func onState(_ st: ObjectCaptureSession.CaptureState) {
@@ -186,7 +211,10 @@ struct DetailedScanScreen: View {
                 }.buttonStyle(.borderedProminent).controlSize(.large)
             case .failed(let e):
                 GuideText(step: nil, title: "Detailed scan failed", detail: e)
-                Button("Close") { onClose() }.buttonStyle(.borderedProminent)
+                HStack {
+                    Button("Try again") { m.retry() }.buttonStyle(.bordered)
+                    Button("Close") { onClose() }.buttonStyle(.borderedProminent)
+                }
             }
         }
         .padding(14)

@@ -61,10 +61,9 @@ struct HelpSheet: View {
                     "Scan the room first in a project: everything else you capture lines up to it."]
         case .object:
             return ["Type what it is (or leave it blank for \"Object 1\", \"Object 2\"…).",
-                    "Aim the + at it and press Start scan. That point is remembered to find the object later.",
-                    "Walk all the way around it, close enough that it fills a good part of the screen, then once more lower down.",
-                    "Press Finish & save. The object is cut out of the scan later on the PC.",
-                    "Small or detailed things: also use Add fine detail (Object Capture) afterwards."]
+                    "Start detailed scan: Apple's Object Capture walks you around it and takes the photos itself (about 2 minutes).",
+                    "Afterwards tap Build model & close; the 3D model appears on the object's page when it's ready.",
+                    "Big furniture, or you need it placed in the room? Use Quick LiDAR scan instead: coarser, but quick and placed."]
         case .fixture:
             return ["Fixtures are small things fixed to a wall or ceiling: vents, outlets, switches, lights, smoke detectors.",
                     "Pick the type, aim the + at the middle of one and press Place.",

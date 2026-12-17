@@ -437,7 +437,11 @@ def build_object(a, kit, warnings, photos_out):
     if not a["relocalized"]:
         warnings.append("%s: object not relocalized into the project frame; not placed" % a["id"])
     if not box:
-        if oj.get("extract") == "later":
+        if oj.get("extract") == "object-capture":
+            warnings.append("%s: Object Capture only (detailed model in its own frame%s); not placed in the room"
+                            % (a["id"], "" if (d / "object" / "model_oc.usdz").exists()
+                               else ", model not built yet: run Build detailed model on the phone"))
+        elif oj.get("extract") == "later":
             warnings.append("%s: scan-only object (seed %s): not placed until it is extracted from the scan"
                             % (a["id"], "set" if oj.get("seed") else "missing"))
         else:
@@ -478,10 +482,10 @@ def build_object(a, kit, warnings, photos_out):
             ent["scan_stats"] = {"source": "phone (object/scan_mm.*)"}
         else:
             warnings.append("%s: no mesh/mesh.ply" % a["id"])
-        if (d / "object" / "model_oc.usdz").exists():
-            # Object Capture model from the phone: a textured reference (its own frame, not placed)
-            link_or_copy(d / "object" / "model_oc.usdz", od / "reference_oc.usdz")
-            ent["reference_model"] = "objects/%s/reference_oc.usdz" % a["id"]
+    if (d / "object" / "model_oc.usdz").exists():
+        # Object Capture model from the phone: a textured reference (its own frame, not placed)
+        link_or_copy(d / "object" / "model_oc.usdz", od / "reference_oc.usdz")
+        ent["reference_model"] = "objects/%s/reference_oc.usdz" % a["id"]
     ph = collect_photos(a, kit, None, warnings, dest_rel="objects/%s/photos" % a["id"])
     jdump(ph, od / "photos.json")
     photos_out.extend(ph)
