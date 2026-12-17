@@ -26,7 +26,12 @@ enum ObjectCaptureJob {
         let guided = folder.appendingPathComponent("object/oc_images")
         let useGuided = list(guided).count >= 10
         let stills = useGuided ? guided : folder.appendingPathComponent("stills")
-        let images = list(stills)
+        let all = list(stills)
+        // reconstruction time grows with the photo count; the AR take saves one every few cm (often
+        // several hundred), far more than a small object needs. Keep an even spread of at most 100.
+        // (The guided scan's own set is kept whole: Apple picked those, and its checkpoint expects them.)
+        let cap = 100
+        let images = useGuided || all.count <= cap ? all : (0..<cap).map { all[$0 * all.count / cap] }
         guard images.count >= 10 else { throw JobError("Needs at least 10 photos (this scan has \(images.count)); use Detailed scan on the object's page") }
         // the session reads every file in its input folder: give it the images only (hard links, no copies)
         let input = fm.temporaryDirectory.appendingPathComponent("oc-\(UUID().uuidString)")
@@ -49,12 +54,19 @@ enum ObjectCaptureJob {
         try session.process(requests: [.modelFile(url: out, detail: .reduced)])
         report(0.01, "Reading \(images.count) photos…")
         var skipped = 0
+        var eta: TimeInterval?
+        let t0 = Date()
         var resultOK = false
         var errorText: String?
         try await withTaskCancellationHandler {
             for try await o in session.outputs {
                 switch o {
-                case .requestProgress(_, let f): report(f, String(format: "Reconstructing… %.0f%%", f * 100))
+                case .requestProgress(_, let f):
+                    var s = String(format: "Reconstructing… %.0f%%", f * 100)
+                    if let eta, eta > 0 { s += eta < 90 ? " · under 2 min left" : " · about \(Int((eta / 60).rounded())) min left" }
+                    report(f, s)
+                case .requestProgressInfo(_, let info):
+                    eta = info.estimatedRemainingTime
                 case .skippedSample, .invalidSample: skipped += 1
                 case .requestComplete: resultOK = true
                 case .requestError(_, let e): errorText = e.localizedDescription
@@ -69,7 +81,9 @@ enum ObjectCaptureJob {
         }
         if let errorText { throw JobError("Object Capture failed: \(errorText)") }
         guard resultOK, fm.fileExists(atPath: out.path) else { throw JobError("Object Capture produced no model") }
-        let summary: [String: Any] = ["images": images.count, "source": useGuided ? "object/oc_images (guided)" : "stills", "skipped": skipped, "detail": "reduced",
+        Diagnostics.log(String(format: "object capture: %d of %d photos, %.0f s", images.count, all.count, Date().timeIntervalSince(t0)))
+        let summary: [String: Any] = ["images": images.count, "images_available": all.count,
+                                      "seconds": Int(Date().timeIntervalSince(t0)), "source": useGuided ? "object/oc_images (guided)" : "stills", "skipped": skipped, "detail": "reduced",
                                       "file": "object/model_oc.usdz", "created": ISO8601DateFormatter().string(from: Date()),
                                       "frame": "Object Capture's own frame (metric when stills carry LiDAR depth); not the project frame"]
         if let d = try? JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {

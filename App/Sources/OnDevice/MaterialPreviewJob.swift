@@ -321,6 +321,7 @@ struct MaterialPatchView: UIViewRepresentable {
         s.rootNode.addChildNode(cam)
         v.scene = s
         v.pointOfView = cam
+        ModelSceneView.turntable(v, around: SCNVector3(0, 0, 0))
         apply(c)
         return v
     }

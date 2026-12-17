@@ -118,8 +118,22 @@ struct ModelSceneView: UIViewRepresentable {
                 cam.look(at: c)
                 scene.rootNode.addChildNode(cam)
                 v.pointOfView = cam
+                ModelSceneView.turntable(v, around: c, zUp: zUpMillimetres)
             }
         }
+    }
+}
+
+extension ModelSceneView {
+    /// Drag spins the model around its centre like a turntable (up stays up; no rolling over),
+    /// pinch zooms, two fingers pan.
+    static func turntable(_ v: SCNView, around c: SCNVector3, zUp: Bool = false) {
+        let cc = v.defaultCameraController
+        cc.interactionMode = .orbitTurntable
+        cc.worldUp = zUp ? SCNVector3(0, 0, 1) : SCNVector3(0, 1, 0)
+        cc.target = c
+        cc.inertiaEnabled = true
+        cc.automaticTarget = false
     }
 }
 

@@ -191,6 +191,7 @@ struct SplatPointView: UIViewRepresentable {
                 cam.position = SCNVector3(c.x, c.y + r * 0.3, c.z + r * 1.2); cam.look(at: c)
                 scene.rootNode.addChildNode(cam)
                 v.pointOfView = cam
+                ModelSceneView.turntable(v, around: c)
             }
         }
         return v
