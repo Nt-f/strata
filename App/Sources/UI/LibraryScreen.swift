@@ -13,6 +13,7 @@ struct LibraryScreen: View {
             List {
                 Section {
                     NavigationLink { TransferScreen() } label: { Label("Send to PC over Wi-Fi", systemImage: "wifi") }
+                    OpenSplatFileButton()
                 }
                 Section {
                     if store.items.isEmpty {
@@ -252,7 +253,8 @@ struct AssetScreen: View {
             }
             JobRow(folder: folder, kind: "splat")
             if FileManager.default.fileExists(atPath: SplatPreviewJob.output(folder).path) {
-                NavigationLink("View splat preview") { SplatViewerScreen(url: SplatPreviewJob.output(folder)) }
+                NavigationLink("View splat preview") { GaussianSplatScreen(url: SplatPreviewJob.output(folder), title: "Splat preview") }
+                NavigationLink("View as points") { SplatViewerScreen(url: SplatPreviewJob.output(folder)) }
             }
         }
     }
