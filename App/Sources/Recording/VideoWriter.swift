@@ -75,7 +75,8 @@ final class VideoWriter {
         guard let pool else { return nil }
         var dst: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst) == kCVReturnSuccess, let dst else { return nil }
-        guard CVPixelBufferGetWidth(src) == width, CVPixelBufferGetHeight(src) == height else { return nil }
+        guard CVPixelBufferGetWidth(src) == width, CVPixelBufferGetHeight(src) == height,
+              CVPixelBufferGetPixelFormatType(src) == CVPixelBufferGetPixelFormatType(dst) else { return nil }
         CVPixelBufferLockBaseAddress(src, .readOnly)
         CVPixelBufferLockBaseAddress(dst, [])
         defer {
@@ -87,7 +88,9 @@ final class VideoWriter {
         for p in 0..<planes {
             guard let s = CVPixelBufferGetBaseAddressOfPlane(src, p), let d = CVPixelBufferGetBaseAddressOfPlane(dst, p) else { return nil }
             let sbpr = CVPixelBufferGetBytesPerRowOfPlane(src, p), dbpr = CVPixelBufferGetBytesPerRowOfPlane(dst, p)
-            let rows = CVPixelBufferGetHeightOfPlane(src, p)
+            // never trust the source's layout for the destination: cameras (the ultra-wide especially) can
+            // hand over planes with more rows or a wider stride than the writer's pool buffers
+            let rows = min(CVPixelBufferGetHeightOfPlane(src, p), CVPixelBufferGetHeightOfPlane(dst, p))
             if sbpr == dbpr {
                 memcpy(d, s, sbpr * rows)
             } else {
