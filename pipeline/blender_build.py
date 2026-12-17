@@ -440,8 +440,8 @@ def build_objects(kit, kit_dir, cols):
         od = kit_dir / "objects" / o["asset"]
         model = next((od / ("model." + e) for e in ("3mf", "stl", "obj", "glb", "gltf", "ply") if (od / ("model." + e)).exists()), None)
         props = {"strata_asset": o["asset"], "category": o.get("category") or "", "source": "placeholder"}
-        detail = od / "detail.obj"
-        if model is None and detail.exists():
+        detail = kit_dir / o["detail_model"] if o.get("detail_model") else None
+        if model is None and detail is not None and detail.exists():
             # Object Capture model registered onto the scan by kit.py: keep its own textures
             try:
                 placed[o["asset"]] = import_detail(detail, o, box, cols["Objects"], props)
@@ -527,10 +527,12 @@ def fitted_material(ent, kit_dir):
     mp = nt.nodes.new("ShaderNodeMapping")
     # strata_uv is in metres with U along each part's grain; one texture tile = size_m (grain along X)
     sock(mp.inputs, "Scale").default_value = (1.0 / size[0], 1.0 / size[1], 1.0)
-    # extra turn of the pattern chosen in the phone's material preview (look.json "rotation")
+    # extra turn of the pattern chosen in the phone's material preview (look.json "rotation"). The phone
+    # turns texture coordinates by +rotation in image space (v down, SceneKit contentsTransform); Blender's
+    # UV space has v up, so the same turn of the coordinates is -rotation here.
     turn = float((ent.get("look") or {}).get("rotation_deg") or 0.0)
     if turn:
-        sock(mp.inputs, "Rotation").default_value = (0.0, 0.0, math.radians(turn))
+        sock(mp.inputs, "Rotation").default_value = (0.0, 0.0, math.radians(-turn))
         m["turn_deg"] = turn
     nt.links.new(sock(uvn.outputs, "UV"), sock(mp.inputs, "Vector"))
     m["size_m"] = list(size)
@@ -577,7 +579,7 @@ def build_materials(kit, kit_dir, cols, placed):
     mk = {}                                   # material label / asset id (lower case) → material
     for c in ("Architecture", "Openings", "Objects", "Fixtures", "Placeholders"):
         for ob in cols[c].objects:
-            if ob.type == "MESH":
+            if ob.type == "MESH" and ob.get("source") != "object-capture":   # detailed models keep their texture
                 assign(ob, grey)
     for ent in kit.get("materials", []):
         mat = fitted_material(ent, kit_dir)

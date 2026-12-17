@@ -28,10 +28,12 @@ public enum CoverageGaps {
             lo = (min(lo.0, p.0), min(lo.1, p.1)); hi = (max(hi.0, p.0), max(hi.1, p.1))
         }
         // one empty ring around the scan so the outside is connected
-        let nx = Int(((hi.0 - lo.0) / cell).rounded(.down)) + 3
-        let nz = Int(((hi.1 - lo.1) / cell).rounded(.down)) + 3
+        let nx = Int(((hi.0 - lo.0) / cell).rounded(.down)) + 4
+        let nz = Int(((hi.1 - lo.1) / cell).rounded(.down)) + 4
         guard nx * nz <= maxCells else { return [] }
-        let ox = lo.0 - cell, oz = lo.1 - cell
+        // grid aligned to multiples of `cell` in world coordinates, so cell centres passed in by callers
+        // that already bin (LiveMesh) fall in the middle of a cell, never on an edge
+        let ox = ((lo.0 / cell).rounded(.down) - 1) * cell, oz = ((lo.1 / cell).rounded(.down) - 1) * cell
         var count = [Int](repeating: 0, count: nx * nz)
         for p in xz {
             let i = Int((p.0 - ox) / cell), k = Int((p.1 - oz) / cell)

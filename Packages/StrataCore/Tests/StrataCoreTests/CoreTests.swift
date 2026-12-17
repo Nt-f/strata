@@ -513,5 +513,17 @@ final class CoreTests: XCTestCase {
         for i in 0..<40 { for k in 0..<40 { full.append((Double(i) * 0.05, Double(k) * 0.05)) } }
         XCTAssertTrue(CoverageGaps.find(xz: full).isEmpty)
         XCTAssertTrue(CoverageGaps.find(xz: []).isEmpty)
+
+        // the app's input: one centre per occupied 25 cm cell (binned per mesh anchor, duplicates allowed)
+        var centres: [(Double, Double)] = []
+        for i in -8..<8 { for k in -6..<6 {
+            if (i == 2 || i == 3) && k == 1 { continue }                       // a 0.5 x 0.25 m miss
+            let c = ((Double(i) + 0.5) * 0.25, (Double(k) + 0.5) * 0.25)
+            centres.append(c); if i % 3 == 0 { centres.append(c) }
+        } }
+        let g2 = CoverageGaps.find(xz: centres, cell: 0.25, minPerCell: 1)
+        XCTAssertEqual(g2.count, 1)
+        XCTAssertEqual(g2.first?.area ?? 0, 0.125, accuracy: 1e-9)
+        XCTAssertEqual(g2.first?.center.0 ?? 0, 0.75, accuracy: 1e-9)
     }
 }

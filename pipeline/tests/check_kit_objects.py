@@ -76,18 +76,41 @@ def main():
     MV, MF = co.L_shape(np.zeros(3), 0.0, 0.01)
     MV = MV @ ob.rot_y(math.radians(137)).T + np.array([3.0, 1.2, -5.0])
     write_obj(work / "oc.obj", MV, MF)
-    r = subprocess.run([a.blender, "-b", "--factory-startup", "--python-expr",
-                        "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\n"
-                        "bpy.ops.wm.obj_import(filepath=%r, forward_axis='NEGATIVE_Z', up_axis='Y')\n"
-                        "bpy.ops.wm.usd_export(filepath=%r)\n" % (str(work / "oc.obj"), str(lamp / "object" / "model_oc.usdz"))],
-                       capture_output=True, text=True)
     (lamp / "object").mkdir(exist_ok=True)
+    # a textured model, as Object Capture makes: UVs + an image texture, exported to USDZ
+    import zlib
+    w = h = 16
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            row += bytes([(x * 16) % 256, (y * 16) % 256, 180])
+        rows.append(bytes(row))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
+    (work / "tex.png").write_bytes(png)
+    script = (
+        "import bpy\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "bpy.ops.wm.obj_import(filepath=%r, forward_axis='NEGATIVE_Z', up_axis='Y')\n"
+        "ob = bpy.context.selected_objects[0]\n"
+        "bpy.context.view_layer.objects.active = ob\n"
+        "bpy.ops.object.mode_set(mode='EDIT'); bpy.ops.mesh.select_all(action='SELECT')\n"
+        "bpy.ops.uv.smart_project(); bpy.ops.object.mode_set(mode='OBJECT')\n"
+        "m = bpy.data.materials.new('oc_mat'); m.use_nodes = True\n"
+        "bs = next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')\n"
+        "tx = m.node_tree.nodes.new('ShaderNodeTexImage'); tx.image = bpy.data.images.load(%r)\n"
+        "m.node_tree.links.new(tx.outputs['Color'], bs.inputs['Base Color'])\n"
+        "ob.data.materials.append(m)\n"
+        "bpy.ops.wm.usd_export(filepath=%r)\n"
+        % (str(work / "oc.obj"), str(work / "tex.png"), str(lamp / "object" / "model_oc.usdz")))
+    r = subprocess.run([a.blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", script],
+                       capture_output=True, text=True)
     if not (lamp / "object" / "model_oc.usdz").exists():
-        r = subprocess.run([a.blender, "-b", "--factory-startup", "--python-expr",
-                            "import bpy\nbpy.ops.wm.read_factory_settings(use_empty=True)\n"
-                            "bpy.ops.wm.obj_import(filepath=%r, forward_axis='NEGATIVE_Z', up_axis='Y')\n"
-                            "bpy.ops.wm.usd_export(filepath=%r)\n" % (str(work / "oc.obj"), str(lamp / "object" / "model_oc.usdz"))],
-                           capture_output=True, text=True)
+        print(r.stdout[-1500:], r.stderr[-1500:])
+        sys.exit("couldn't make the test USDZ")
     chair = asset(root, "chair", "object", "Chair",
                   {"object.json": {"category": "chair", "box": None, "extract": "later", "seed": [-1.2, 0.7, -1.6]}})
     write_ply(chair / "mesh" / "mesh.ply", V, F)
@@ -108,6 +131,9 @@ def main():
     check("lamp placed", bool(objs["lamp"].get("place")) and lb is not None, str(objs["lamp"].get("fit_source")))
     check("lamp detail.obj written", (out / "kit" / "objects" / "lamp" / "detail.obj").exists(),
           json.dumps(objs["lamp"].get("detail_registration")))
+    od = out / "kit" / "objects" / "lamp"
+    imgs = [f.name for f in od.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    check("lamp texture beside detail.obj", any(f.suffix == ".mtl" for f in od.iterdir()) and bool(imgs), str(imgs))
     check("chair cut out of its scan", bool(objs["chair"].get("place")) and cb is not None
           and abs(cb["size"][1] - 0.9) < 0.04, str(cb and np.round(cb["size"], 3)))
     if lb:
@@ -120,7 +146,8 @@ def main():
         code = ("import bpy, json\n"
                 "ob = next(o for o in bpy.data.objects if o.get('strata_asset') == 'lamp')\n"
                 "vs = [list(ob.matrix_world @ v.co) for v in ob.data.vertices]\n"
-                "json.dump({'source': ob.get('source'), 'verts': vs}, open(%r, 'w'))\n" % str(probe))
+                "imgs = [n.image.name for m in ob.data.materials if m and m.use_nodes for n in m.node_tree.nodes if n.type == 'TEX_IMAGE' and n.image]\n"
+                "json.dump({'source': ob.get('source'), 'verts': vs, 'images': imgs}, open(%r, 'w'))\n" % str(probe))
         blend = work / "room.blend"
         r = subprocess.run([a.blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
                             str(PIPE / "blender_build.py"), "--", str(out / "kit"), str(blend)], capture_output=True, text=True)
@@ -136,6 +163,7 @@ def main():
             d, _ = g.nearest(Va, 0.2)
             check("Blender: detailed lamp on the true L", np.median(d) < 0.02 and pr["source"] == "object-capture",
                   "median %.3f m, source %s" % (np.median(d), pr["source"]))
+            check("Blender: detailed lamp keeps its texture", bool(pr.get("images")), str(pr.get("images")))
         else:
             check("Blender probe ran", False, (r2.stderr or r2.stdout)[-600:])
     print("\nPASS" if not fails else "\nFAIL: " + ", ".join(fails))

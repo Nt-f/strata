@@ -120,14 +120,23 @@ def main():
     yaw0, shift0 = math.radians(137), np.array([3.0, 1.2, -5.0])
     MV = MV @ ob.rot_y(yaw0).T + shift0                      # "Object Capture frame": turned, moved, raised
     P = ob.surface_points(V, F)
-    T, rs = ob.register(ob.surface_points(MV, MF), P[idx], box["supportY"])
-    placed = MV @ T[:3, :3].T + T[:3, 3]
     truth, _ = L_shape(L_true["base"], L_true["yaw"], 0.01)
-    err = np.linalg.norm(placed - truth, axis=1)
-    check("registration error", np.median(err) < 0.02, "median %.3f m, p90 %.3f m" % (np.median(err), np.percentile(err, 90)))
-    dyaw = math.degrees(math.remainder(math.radians(rs["yaw_deg"]) - (L_true["yaw"] - yaw0), 2 * math.pi))
-    check("registration yaw", abs(dyaw) < 3, "%.1f deg off" % dyaw)
-    print("register stats:", {k: round(v, 4) for k, v in rs.items()})
+    # all round, and as the phone saves it: only the side facing one viewpoint (+ the top)
+    c = P[idx].mean(0)
+    for label, view in (("all round", None), ("one side", np.array([0.8, 0.0, 0.6])),
+                        ("other side", np.array([-0.3, 0.0, -0.95]))):
+        tgt = P[idx]
+        if view is not None:
+            v = view / np.linalg.norm(view)
+            tgt = tgt[(tgt - c) @ v > -0.01]
+        T, rs = ob.register(ob.surface_points(MV, MF), tgt, box["supportY"])
+        placed = MV @ T[:3, :3].T + T[:3, 3]
+        err = np.linalg.norm(placed - truth, axis=1)
+        dyaw = math.degrees(math.remainder(math.radians(rs["yaw_deg"]) - (L_true["yaw"] - yaw0), 2 * math.pi))
+        check("registration (%s, %d scan points)" % (label, len(tgt)),
+              np.median(err) < 0.02 and abs(dyaw) < 3 and rs["inliers_3cm"] > 0.6,
+              "median %.3f m, yaw %.1f deg off, %.0f%% of the scan within 3 cm"
+              % (np.median(err), dyaw, 100 * rs["inliers_3cm"]))
 
     print("\nPASS" if not fails else "\nFAIL: " + ", ".join(fails))
     return 1 if fails else 0

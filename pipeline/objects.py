@@ -283,49 +283,71 @@ def rot_y(a):
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 
 
-def register(M, target, support_y, samples=1500, rng=None):
-    """Model points M (own frame, metric, +Y up) onto target points (world). Yaw + translation;
-    the model's bottom rests on support_y. Returns (4x4 model->world, stats).
+def nearest_fn(P):
+    """f(Q, maxd) -> (distance capped at maxd, index or -1) to the nearest of P (k-d tree; grid fallback)."""
+    try:
+        from scipy.spatial import cKDTree
+    except ImportError:
+        return Grid(P, 0.05).nearest
+    tree = cKDTree(P)
 
-    Model point m goes to world  rot_y(a) @ (m - mc) + (tx, lift, tz)."""
+    def f(Q, maxd):
+        d, i = tree.query(Q, distance_upper_bound=maxd)
+        ok = np.isfinite(d)
+        return np.where(ok, d, maxd), np.where(ok, i, -1)
+    return f
+
+
+def register(M, target, support_y, samples=4000, rng=None):
+    """Model points M (own frame, metric, +Y up) onto the scanned object's points `target` (world).
+    Yaw + translation; the model's bottom rests on support_y. Returns (4x4 model->world, stats).
+
+    Scored scan -> model: every scanned point should lie on the model, while model sides the scan never
+    saw cost nothing (the phone keeps only a few seconds of mesh from one side).
+    Model point m goes to world  rot_y(a) @ (m - mc) + (tx, support_y, tz)."""
     rng = rng or np.random.default_rng(0)
     Ms = M[rng.choice(len(M), min(samples, len(M)), replace=False)]
-    Ts = target if len(target) <= 4 * samples else target[rng.choice(len(target), 4 * samples, replace=False)]
-    grid = Grid(Ts, 0.05)
+    Ts = target if len(target) <= samples else target[rng.choice(len(target), samples, replace=False)]
     mc = np.array([np.median(Ms[:, 0]), np.percentile(Ms[:, 1], 0.5), np.median(Ms[:, 2])])
-    lift = support_y                                   # model bottom (mc.y) lands on the support
     Z = Ms - mc
+    near = nearest_fn(Z)
+    lift = support_y
+    model_r = float(np.percentile(np.hypot(Z[:, 0], Z[:, 2]), 95))
 
-    def world(a, t):
-        return Z @ rot_y(a).T + np.array([t[0], lift, t[1]])
+    def to_model(a, t, X):
+        # world -> centred model frame: rot_y(a)^T (x - (tx, lift, tz)); row vectors: (x - o) @ rot_y(a)
+        return (X - np.array([t[0], lift, t[1]])) @ rot_y(a)
 
-    def score(X, maxd=0.15):
-        d, _ = grid.nearest(X, maxd)
-        d = np.sort(d)[: max(1, int(0.8 * len(d)))]     # trimmed: holes in the LiDAR mesh don't count
+    def score(a, t, X, maxd=0.15, keep=0.9):
+        d, _ = near(to_model(a, t, X), maxd)
+        d = np.sort(d)[: max(1, int(keep * len(d)))]
         return float(np.sqrt(np.mean(d ** 2)))
 
-    # coarse: yaw sweep with the footprints' centres matched
-    pick = rng.choice(len(Ms), min(300, len(Ms)), replace=False)
+    # coarse: yaw sweep x a translation grid around the scan's centre (a one-sided scan's centre is
+    # biased towards the side that was seen)
+    sub = Ts[rng.choice(len(Ts), min(400, len(Ts)), replace=False)]
     tc = np.array([np.median(Ts[:, 0]), np.median(Ts[:, 2])])
+    r = max(0.03, 0.6 * model_r)
+    offs = np.linspace(-r, r, 7)
     best = None
     for deg in range(0, 360, 5):
         a = math.radians(deg)
-        X = Z[pick] @ rot_y(a).T + np.array([tc[0], lift, tc[1]])
-        s = score(X)
-        if best is None or s < best[0]:
-            best = (s, a)
-    a, t = best[1], tc.copy()
-    # ICP, yaw + xz translation: 2-D Procrustes of model xz (unrotated) onto matched target xz.
+        for ox in offs:
+            for oz in offs:
+                t = tc + (ox, oz)
+                s_ = score(a, t, sub)
+                if best is None or s_ < best[0]:
+                    best = (s_, a, t)
+    _, a, t = best
+    # ICP, yaw + xz translation: 2-D Procrustes mapping matched model xz onto scanned xz.
     # rot_y(a) acts on (x, z) as [[c, s], [-s, c]] = standard rotation by -a.
-    Zxz = Z[:, [0, 2]]
-    for _ in range(40):
-        X = world(a, t)
-        d, j = grid.nearest(X, 0.12)
+    for _ in range(50):
+        d, j = near(to_model(a, t, Ts), 0.10)
         has = j >= 0
         if has.sum() < 20:
             break
-        ok = has & (d <= max(0.02, np.percentile(d[has], 80)))
-        A, B = Zxz[ok], Ts[j[ok]][:, [0, 2]]
+        ok = has & (d <= max(0.015, np.percentile(d[has], 85)))
+        A, B = Z[j[ok]][:, [0, 2]], Ts[ok][:, [0, 2]]
         Am, Bm = A.mean(0), B.mean(0)
         A0, B0 = A - Am, B - Bm
         th = math.atan2(np.sum(A0[:, 0] * B0[:, 1] - A0[:, 1] * B0[:, 0]), np.sum(A0[:, 0] * B0[:, 0] + A0[:, 1] * B0[:, 1]))
@@ -336,13 +358,12 @@ def register(M, target, support_y, samples=1500, rng=None):
         a, t = a_new, t_new
         if done:
             break
-    X = world(a, t)
-    d, _ = grid.nearest(X, 0.15)
+    d, _ = near(to_model(a, t, Ts), 0.15)
     T = np.eye(4)
     T[:3, :3] = rot_y(a)
     T[:3, 3] = np.array([t[0], lift, t[1]]) - rot_y(a) @ mc
-    stats = {"yaw_deg": math.degrees(a) % 360, "rmse_trimmed_m": score(X),
-             "inliers_3cm": float((d < 0.03).mean()), "coarse_rmse_m": best[0]}
+    stats = {"yaw_deg": math.degrees(a) % 360, "rmse_trimmed_m": score(a, t, Ts),
+             "inliers_3cm": float((d < 0.03).mean()), "coarse_rmse_m": best[0], "scan_points": int(len(Ts))}
     return T, stats
 
 
@@ -376,9 +397,18 @@ def write_obj_transformed(src, dst, M):
 USDZ_TO_OBJ = r"""
 import bpy, sys
 src, dst = sys.argv[sys.argv.index("--") + 1:][:2]
+import os
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.wm.usd_import(filepath=src)
-bpy.ops.wm.obj_export(filepath=dst, export_materials=True, path_mode="COPY", forward_axis="NEGATIVE_Z", up_axis="Y",
+out = os.path.dirname(os.path.abspath(dst))
+# textures as real files beside the OBJ (the default packs them into the scene, and the OBJ exporter
+# then has nothing to copy or reference)
+bpy.ops.wm.usd_import(filepath=src, import_textures_mode="IMPORT_COPY", import_textures_dir=out + os.sep)
+for img in bpy.data.images:
+    if img.packed_file is not None and img.source == "FILE":
+        img.filepath_raw = os.path.join(out, bpy.path.clean_name(img.name) + ".png")
+        img.file_format = "PNG"
+        img.save()
+bpy.ops.wm.obj_export(filepath=dst, export_materials=True, path_mode="RELATIVE", forward_axis="NEGATIVE_Z", up_axis="Y",
                       export_selected_objects=False, apply_modifiers=True)
 """
 

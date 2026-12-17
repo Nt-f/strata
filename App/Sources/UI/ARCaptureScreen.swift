@@ -120,14 +120,19 @@ final class ARCaptureModel: ObservableObject {
     func refreshGaps(force: Bool = false) {
         guard force || ((mapOn || kind == .room) && rec.state == .recording) else { return }
         guard !gapsBusy, force || Date().timeIntervalSince(gapsAt) > 3 else { return }
-        let xz = liveMesh.points.values.flatMap { $0.map { (Double($0.x), Double($0.z)) } }
-        guard xz.count > 200 else { return }
+        let xz = gapInput
+        guard xz.count > 20 else { return }
         gapsBusy = true
         gapsAt = Date()
         DispatchQueue.global(qos: .utility).async {
-            let g = CoverageGaps.find(xz: xz)
+            let g = CoverageGaps.find(xz: xz, cell: Double(LiveMesh.cell), minPerCell: 1)
             DispatchQueue.main.async { self.gaps = g; self.gapsBusy = false }
         }
+    }
+
+    /// Occupied 25 cm columns of the whole LiDAR mesh (cell centres; duplicates across anchors are fine).
+    private var gapInput: [(Double, Double)] {
+        liveMesh.cells.values.flatMap { $0.map { (Double($0.x), Double($0.y)) } }
     }
 
     /// One line for the saved card after a room scan.
@@ -273,9 +278,10 @@ final class ARCaptureModel: ObservableObject {
         let name = kind == nil ? "to Library" : (CaptureStore.shared.asset(for: folder)?.name ?? namer.name)
         var take = SavedTake(folder: folder, name: name, warning: rec.hud.message)
         if kind == .room {
-            let xz = liveMesh.points.values.flatMap { $0.map { (Double($0.x), Double($0.z)) } }
-            let g = xz.count > 200 ? CoverageGaps.find(xz: xz) : []
+            let xz = gapInput
+            let g = xz.count > 20 ? CoverageGaps.find(xz: xz, cell: Double(LiveMesh.cell), minPerCell: 1) : []
             gaps = g
+            if xz.count <= 20 { Diagnostics.log("room scan gap check skipped: no LiDAR mesh in this session (\(xz.count) cells)") }
             if let note = Self.gapNote(g) {
                 take.warning = [take.warning, note].compactMap { $0 }.joined(separator: "\n")
                 Diagnostics.log("room scan gap check: \(g.count) gaps, \(g.map { String(format: "%.2f", $0.area) })")

@@ -82,6 +82,10 @@ jobs:
       - name: Generate project
         run: |
           brew install xcodegen >/dev/null
+          # the bundle id goes into the app target only: on the xcodebuild command line it would also
+          # land on Swift package resource bundles (MetalSplatter), which App Store upload rejects
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER: xyz.nt-wrks.strata/PRODUCT_BUNDLE_IDENTIFIER: $BUNDLE_ID/" project.yml
+          grep -n "PRODUCT_BUNDLE_IDENTIFIER" project.yml
           xcodegen generate
 
       - name: Compile (unsigned)
@@ -90,7 +94,7 @@ jobs:
           set -o pipefail
           xcodebuild -project Strata.xcodeproj -scheme Strata -configuration Release \
             -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO \
-            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" build 2>&1 | tee build.log | ci/filter.sh
+            build 2>&1 | tee build.log | ci/filter.sh
 
       - name: Revoke old development certificates
         if: env.HAS_SIGNING == 'true'
@@ -118,7 +122,7 @@ jobs:
           echo "BUILD=$BUILD" >> "$GITHUB_ENV"
           xcodebuild archive -project Strata.xcodeproj -scheme Strata -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Strata.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" CURRENT_PROJECT_VERSION="$BUILD" \
+            DEVELOPMENT_TEAM="$TEAM" CURRENT_PROJECT_VERSION="$BUILD" \
             CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates \
             -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             2>&1 | tee build.log | ci/filter.sh

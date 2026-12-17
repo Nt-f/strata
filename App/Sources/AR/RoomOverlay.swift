@@ -286,6 +286,10 @@ final class LiveMesh {
     var enabled = false { didSet { node.isHidden = !enabled } }
     /// Sparse world points (x, y, z) per mesh anchor, for the overhead map (main thread).
     private(set) var points: [UUID: [SIMD3<Float>]] = [:]
+    /// Centres (x, z) of the 25 cm columns each anchor's vertices occupy (all vertices, >= 2 per cell),
+    /// for the gap check.
+    private(set) var cells: [UUID: [SIMD2<Float>]] = [:]
+    static let cell: Float = 0.25
     private var versions: [UUID: Int] = [:]          // vertex count last built per anchor
     private var busy = false
     private var last = Date.distantPast
@@ -328,6 +332,15 @@ final class LiveMesh {
         guard !busy, Date().timeIntervalSince(last) > 1.0, let frame else { return }
         last = Date()
         let anchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
+        // anchors ARKit merged or dropped: their nodes, occluders and points go too
+        let live = Set(anchors.map { $0.identifier })
+        for id in versions.keys where !live.contains(id) {
+            node.childNode(withName: id.uuidString, recursively: false)?.removeFromParentNode()
+            occluders.childNode(withName: id.uuidString, recursively: false)?.removeFromParentNode()
+            points[id] = nil
+            cells[id] = nil
+            versions[id] = nil
+        }
         let todo = anchors.filter { versions[$0.identifier] != $0.geometry.vertices.count }
         guard !todo.isEmpty else { return }
         busy = true
@@ -346,6 +359,7 @@ final class LiveMesh {
                     self.node.addChildNode(b.colour)
                     self.occluders.addChildNode(b.occluder)
                     self.points[id] = b.points
+                    self.cells[id] = b.cells
                     self.versions[id] = count
                 }
                 self.busy = false
@@ -353,7 +367,7 @@ final class LiveMesh {
         }
     }
 
-    struct Built { let colour: SCNNode; let occluder: SCNNode; let points: [SIMD3<Float>] }
+    struct Built { let colour: SCNNode; let occluder: SCNNode; let points: [SIMD3<Float>]; let cells: [SIMD2<Float>] }
 
     static func build(_ a: ARMeshAnchor) -> Built? {
         let g = a.geometry
@@ -361,16 +375,17 @@ final class LiveMesh {
         guard vs.count > 0, fs.count > 0 else { return nil }
         var verts = [SCNVector3](repeating: SCNVector3(0, 0, 0), count: vs.count)
         var pts: [SIMD3<Float>] = []
+        var occupied: [SIMD2<Int32>: Int] = [:]
         let step = max(1, vs.count / 300)
         let vp = vs.buffer.contents() + vs.offset
         for k in 0..<vs.count {
             let p = vp.advanced(by: k * vs.stride).assumingMemoryBound(to: Float.self)
             verts[k] = SCNVector3(p[0], p[1], p[2])
-            if k % step == 0 {
-                let w = a.transform * SIMD4<Float>(p[0], p[1], p[2], 1)
-                pts.append(SIMD3<Float>(w.x, w.y, w.z))
-            }
+            let w = a.transform * SIMD4<Float>(p[0], p[1], p[2], 1)
+            occupied[SIMD2<Int32>(Int32((w.x / cell).rounded(.down)), Int32((w.z / cell).rounded(.down))), default: 0] += 1
+            if k % step == 0 { pts.append(SIMD3<Float>(w.x, w.y, w.z)) }
         }
+        let cellCentres = occupied.filter { $0.value >= 2 }.map { SIMD2<Float>((Float($0.key.x) + 0.5) * cell, (Float($0.key.y) + 0.5) * cell) }
         var idx = [UInt32](repeating: 0, count: fs.count * 3)
         let fp = fs.buffer.contents()
         for k in 0..<(fs.count * 3) {
@@ -404,7 +419,7 @@ final class LiveMesh {
         let o = SCNNode(geometry: og)
         o.simdTransform = a.transform
         o.renderingOrder = -10
-        return Built(colour: n, occluder: o, points: pts)
+        return Built(colour: n, occluder: o, points: pts, cells: cellCentres)
     }
 }
 

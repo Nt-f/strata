@@ -428,8 +428,10 @@ def material_entry(a, kit, ingest_out, warnings):
         else:
             warnings.append("%s: material not fitted yet (%s); using raw sample" % (
                 a["id"], "no %s" % fit if fit else "no --ingest-out"))
-    if look and ent.get("size_m") and look["scale"] != 1.0:
-        # the user set a different real tile size on the phone than the sample measured: trust them
+    phone_maps = "phone preview" in str((ent.get("fit_info") or {}).get("source", ""))
+    if look and phone_maps and ent.get("size_m") and look["scale"] != 1.0:
+        # the user set a different real tile size on the phone than the sample measured: trust them for the
+        # phone's own maps. A PC fit (material.py) measures its own size_m, so it is left as measured.
         ent["size_m_measured"] = ent["size_m"]
         ent["size_m"] = [v * look["scale"] for v in ent["size_m"]]
         warnings.append("%s: tile size scaled x%.2f from the phone preview setting (%.0f cm)"
