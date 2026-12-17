@@ -719,6 +719,21 @@ def arkit_cams(views):
     return {v.name: ("PINHOLE", v.w, v.h, list(v.K)) for v in views}
 
 
+def find_root(raw):
+    """The capture folder inside an extracted bundle: the shallowest directory holding capture.json
+    (or a legacy sparse/0), ignoring macOS metadata such as __MACOSX and dot-folders."""
+    def ok(p):
+        return (p / "capture.json").exists() or (p / "sparse/0").exists()
+    level = [raw]
+    for _ in range(3):
+        for p in level:
+            if ok(p):
+                return p
+        level = [c for p in level for c in sorted(p.iterdir())
+                 if c.is_dir() and not c.name.startswith(("__MACOSX", "."))]
+    sys.exit(f"no capture found in {raw} (expected capture.json or sparse/0)")
+
+
 # ----------------------------------------------------------------------------- main
 
 def main():
@@ -785,11 +800,7 @@ def main():
             with zipfile.ZipFile(src) as z:
                 z.extractall(raw)
         mark("extract")
-    root = raw
-    if not (root / "capture.json").exists() and not (root / "sparse").exists():
-        subs = [p for p in root.iterdir() if p.is_dir()]
-        if len(subs) == 1:
-            root = subs[0]
+    root = find_root(raw)
     meta, views = load_v1(root) if (root / "capture.json").exists() else load_legacy(root)
     meta.setdefault("name", root.name)
     log(f"capture '{meta.get('name')}': {meta.get('format', 'strata-capture')}, {len(views)} candidate views")
