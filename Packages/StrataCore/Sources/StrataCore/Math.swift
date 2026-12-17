@@ -10,6 +10,7 @@ public struct Vec3: Equatable, Sendable {
     public static func * (a: Vec3, s: Double) -> Vec3 { Vec3(a.x * s, a.y * s, a.z * s) }
     public func dot(_ b: Vec3) -> Double { x * b.x + y * b.y + z * b.z }
     public var length: Double { dot(self).squareRoot() }
+    public func cross(_ b: Vec3) -> Vec3 { Vec3(y * b.z - z * b.y, z * b.x - x * b.z, x * b.y - y * b.x) }
     public var normalized: Vec3 { let l = length; return l > 0 ? self * (1 / l) : self }
 }
 

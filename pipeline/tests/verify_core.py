@@ -47,4 +47,16 @@ Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
 local_bl = to_bl(np.array(b["size"]) / 2 * np.array([1, -1, 1]))
 assert np.allclose(to_bl(np.array(b["center"])) + Rz @ local_bl, to_bl(corner), atol=1e-9)
 
+# object mesh crop: Swift (ObjectMesh.crop) must match kit.py crop_object_mesh triangle for triangle
+if (d / "objmesh_box.json").exists():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import kit
+    V, F = kit.read_ply(d / "objmesh_scene_mm.ply")
+    Vk, Fk, st = kit.crop_object_mesh(np.asarray(V, float) / 1000, np.asarray(F), json.load(open(d / "objmesh_box.json")))
+    S, SF = kit.read_ply(d / "objmesh_crop_mm.ply")
+    a = np.sort(np.asarray(Vk)[np.asarray(Fk)].reshape(-1, 9).round(2), axis=0)
+    b2 = np.sort(np.asarray(S, float)[np.asarray(SF)].reshape(-1, 9).round(2), axis=0)
+    assert a.shape == b2.shape and np.abs(a - b2).max() < 0.05, ("object mesh crop differs", a.shape, b2.shape)
+    print("object mesh crop matches kit.py:", len(a), "triangles")
+
 print("verify_core: OK -", len(names), "zip members,", len(recs), "depth records")

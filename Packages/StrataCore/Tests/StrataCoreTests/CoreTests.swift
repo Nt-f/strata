@@ -243,4 +243,59 @@ final class CoreTests: XCTestCase {
         try sink.close()
         XCTAssertGreaterThan(z.bytesWritten, UInt64(big.count))
     }
+
+    /// Object mesh crop: a box on the floor next to a wall. Object triangles kept, floor and wall dropped,
+    /// CAD frame round-trips. Writes the inputs for verify_core.py to cross-check against kit.py.
+    func testObjectMeshCrop() throws {
+        var V: [Vec3] = []
+        var F: [[Int32]] = []
+        func quad(_ a: Vec3, _ b: Vec3, _ c: Vec3, _ d: Vec3, n: Int) {
+            // n×n grid of quads → triangles
+            let base = Int32(V.count)
+            for i in 0...n { for j in 0...n {
+                let u = Double(i) / Double(n), v = Double(j) / Double(n)
+                let p = a * ((1 - u) * (1 - v)) + b * (u * (1 - v)) + c * (u * v) + d * ((1 - u) * v)
+                V.append(p)
+            } }
+            for i in 0..<n { for j in 0..<n {
+                let k = base + Int32(i * (n + 1) + j)
+                F.append([k, k + Int32(n + 1), k + Int32(n + 2)]); F.append([k, k + Int32(n + 2), k + 1])
+            } }
+        }
+        let yaw = 0.4
+        let box = UprightBox(center: [1.0, 0.25, 2.0], size: [0.6, 0.5, 0.4], yaw: yaw, supportY: 0, points: 100)
+        func W(_ x: Double, _ y: Double, _ z: Double) -> Vec3 { ObjectMesh.toWorld(Vec3(x, y, z), box: box) }
+        // floor 4×4 m around it
+        quad(Vec3(-1, 0, 0), Vec3(3, 0, 0), Vec3(3, 0, 4), Vec3(-1, 0, 4), n: 40)
+        let floorTris = F.count
+        // the box: top + 4 sides (CAD x ±0.3, y ±0.2, z 0…0.5)
+        quad(W(-0.3, -0.2, 0.5), W(0.3, -0.2, 0.5), W(0.3, 0.2, 0.5), W(-0.3, 0.2, 0.5), n: 6)
+        quad(W(-0.3, -0.2, 0), W(0.3, -0.2, 0), W(0.3, -0.2, 0.5), W(-0.3, -0.2, 0.5), n: 6)
+        quad(W(-0.3, 0.2, 0), W(0.3, 0.2, 0), W(0.3, 0.2, 0.5), W(-0.3, 0.2, 0.5), n: 6)
+        quad(W(-0.3, -0.2, 0), W(-0.3, 0.2, 0), W(-0.3, 0.2, 0.5), W(-0.3, -0.2, 0.5), n: 6)
+        quad(W(0.3, -0.2, 0), W(0.3, 0.2, 0), W(0.3, 0.2, 0.5), W(0.3, -0.2, 0.5), n: 6)
+        let boxTris = F.count - floorTris
+        // a wall 1 m away (outside the margin)
+        quad(Vec3(-1, 0, 3.2), Vec3(3, 0, 3.2), Vec3(3, 2.5, 3.2), Vec3(-1, 2.5, 3.2), n: 20)
+
+        let m = ObjectMesh.crop(vertices: V, faces: F, box: box)
+        XCTAssertEqual(m.faces.count, boxTris, "only the box's own triangles survive")
+        XCTAssertGreaterThan(m.supportDropped, 0)
+        let xs = m.vertices.map(\.x), ys = m.vertices.map(\.y), zs = m.vertices.map(\.z)
+        XCTAssertEqual(xs.min()!, -300, accuracy: 0.01); XCTAssertEqual(xs.max()!, 300, accuracy: 0.01)
+        XCTAssertEqual(ys.min()!, -200, accuracy: 0.01); XCTAssertEqual(ys.max()!, 200, accuracy: 0.01)
+        XCTAssertEqual(zs.min()!, 0, accuracy: 0.01); XCTAssertEqual(zs.max()!, 500, accuracy: 0.01)
+        let p = Vec3(0.1, -0.2, 0.3)
+        let q = ObjectMesh.toCAD(ObjectMesh.toWorld(p, box: box), box: box)
+        XCTAssertEqual((q - p).length, 0, accuracy: 1e-12)
+        XCTAssertEqual(m.stl().count, 84 + 50 * m.faces.count)
+        if let out = ProcessInfo.processInfo.environment["STRATA_TEST_OUT"] {
+            let dir = URL(fileURLWithPath: out)
+            let full = ObjectMesh(vertices: V.map { Vec3($0.x * 1000, $0.y * 1000, $0.z * 1000) }, faces: F, trianglesIn: F.count, supportDropped: 0)
+            try full.ply(comment: "scene mesh in ARKit world, MILLIMETRES (test input)").write(to: dir.appendingPathComponent("objmesh_scene_mm.ply"))
+            try m.ply().write(to: dir.appendingPathComponent("objmesh_crop_mm.ply"))
+            let enc = JSONEncoder()
+            try enc.encode(box).write(to: dir.appendingPathComponent("objmesh_box.json"))
+        }
+    }
 }

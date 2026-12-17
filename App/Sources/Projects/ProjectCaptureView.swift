@@ -290,7 +290,10 @@ struct ProjectARView: View {
                 Text(object.seed == nil ? "Tap the object to measure it" : "Scanning… move around the object")
                     .font(.callout)
             }
-            Text("Orbit the object once at arm's length, then a lower pass. The box updates as the mesh fills in.")
+            if object.meshTriangles > 0 {
+                Text("Mesh: \(object.meshTriangles) triangles (cyan)").font(.caption.monospacedDigit()).foregroundStyle(.cyan)
+            }
+            Text("Orbit the object once at arm's length, then a lower pass. The cyan mesh fills in as you go; it is saved as the object's own mesh.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(10)

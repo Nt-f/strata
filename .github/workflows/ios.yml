@@ -50,7 +50,7 @@ jobs:
     name: iOS build (TestFlight when signing secrets are set)
     needs: core
     if: needs.core.outputs.app == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27          # GitHub's macOS 27 image with Xcode 27.x and the iOS 27 SDKs
     timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.ASC_KEY_P8 != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.APPLE_TEAM_ID != '' }}
@@ -59,7 +59,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Select Xcode
         run: |
-          X=$(ls -d /Applications/Xcode_26.*.app | sort -V | tail -1)
+          # newest released Xcode 27 (skips betas and release candidates)
+          X=$(ls -d /Applications/Xcode_27*.app | grep -viE 'beta|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$X"
           xcodebuild -version
       - name: Generate project

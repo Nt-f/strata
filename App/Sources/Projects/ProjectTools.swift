@@ -1,4 +1,6 @@
 import ARKit
+import ModelIO
+import SceneKit.ModelIO
 import SceneKit
 import StrataCore
 import SwiftUI
@@ -88,6 +90,7 @@ final class ObjectTool: ObservableObject {
     @Published var seed: SIMD3<Float>?
     @Published var box: UprightBox?
     @Published var category = "table"
+    @Published private(set) var meshTriangles = 0
     let node = SCNNode()
     private let fitQ = DispatchQueue(label: "strata.boxfit", qos: .userInitiated)
     private var fitting = false
@@ -123,12 +126,21 @@ final class ObjectTool: ObservableObject {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
             let pts = MeshSampler.points(anchors, center: s, radius: Self.radius)
             let b = BoxFitter.fit(points: pts, seed: s, radius: Self.radius)
+            var cropped: ObjectMesh?
+            if let b {
+                let (V, F) = ObjectTool.sceneMesh(anchors, near: seed, radius: Float(Self.radius))
+                cropped = ObjectMesh.crop(vertices: V, faces: F, box: b)
+            }
+            let geo = cropped.flatMap { m in b.map { ObjectTool.geometry(m, box: $0) } }
             DispatchQueue.main.async {
                 self.fitting = false
                 guard let b else { return }
                 self.box = b
                 self.lock.lock(); self.lockedBox = b; self.lock.unlock()
                 self.show(b)
+                self.meshTriangles = cropped?.faces.count ?? 0
+                self.node.childNodes.filter { $0.name == "mesh" }.forEach { $0.removeFromParentNode() }
+                if let geo { let n = SCNNode(geometry: geo); n.name = "mesh"; self.node.addChildNode(n) }
             }
         }
     }
@@ -154,6 +166,83 @@ final class ObjectTool: ObservableObject {
         return String(format: "%.0f × %.0f × %.0f cm", b.size[0] * 100, b.size[2] * 100, b.size[1] * 100)
     }
 
+    /// LiDAR scene mesh near a point, ARKit world metres (anchors far away are skipped).
+    static func sceneMesh(_ anchors: [ARMeshAnchor], near c: SIMD3<Float>, radius: Float) -> ([Vec3], [[Int32]]) {
+        var V: [Vec3] = []
+        var F: [[Int32]] = []
+        for a in anchors {
+            let t = a.transform
+            let ap = SIMD3<Float>(t.columns.3.x, t.columns.3.y, t.columns.3.z)
+            guard simd_distance(ap, c) < radius + 3 else { continue }
+            let g = a.geometry
+            let base = Int32(V.count)
+            let vs = g.vertices
+            let vp = vs.buffer.contents() + vs.offset
+            for k in 0..<vs.count {
+                let p = vp.advanced(by: k * vs.stride).assumingMemoryBound(to: Float.self)
+                let w = t * SIMD4<Float>(p[0], p[1], p[2], 1)
+                V.append(Vec3(Double(w.x), Double(w.y), Double(w.z)))
+            }
+            let f = g.faces
+            let fp = f.buffer.contents()
+            for k in 0..<f.count {
+                var tri = [Int32](repeating: 0, count: 3)
+                for j in 0..<3 {
+                    let off = (k * 3 + j) * f.bytesPerIndex
+                    let v = f.bytesPerIndex == 4 ? Int32(fp.load(fromByteOffset: off, as: UInt32.self)) : Int32(fp.load(fromByteOffset: off, as: UInt16.self))
+                    tri[j] = base + v
+                }
+                F.append(tri)
+            }
+        }
+        return (V, F)
+    }
+
+    /// Live preview of the cut-out mesh (world space), translucent cyan.
+    static func geometry(_ m: ObjectMesh, box: UprightBox) -> SCNGeometry? {
+        guard !m.faces.isEmpty else { return nil }
+        let verts = m.vertices.map { v -> SCNVector3 in
+            let w = ObjectMesh.toWorld(Vec3(v.x / 1000, v.y / 1000, v.z / 1000), box: box)
+            return SCNVector3(Float(w.x), Float(w.y), Float(w.z))
+        }
+        let idx = m.faces.flatMap { $0 }
+        let el = SCNGeometryElement(indices: idx, primitiveType: .triangles)
+        let g = SCNGeometry(sources: [SCNGeometrySource(vertices: verts)], elements: [el])
+        let mat = SCNMaterial()
+        mat.diffuse.contents = UIColor.systemCyan.withAlphaComponent(0.45)
+        mat.lightingModel = .constant
+        mat.isDoubleSided = true
+        mat.writesToDepthBuffer = false
+        g.materials = [mat]
+        return g
+    }
+
+    /// Writes the object's own mesh: object/scan_mm.ply + scan_mm.stl (CAD frame, mm, for ScanRuler) and
+    /// scan.obj + scan.usdz (Y up, metres, for viewing on the phone).
+    static func writeScan(_ m: ObjectMesh, to folder: URL) -> [String: Any] {
+        let dir = folder.appendingPathComponent("object")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var o: [String: Any] = ["triangles": m.faces.count, "vertices": m.vertices.count, "triangles_in": m.trianglesIn,
+                                "support_dropped": m.supportDropped, "frame": "object CAD frame (Z up), millimetres"]
+        do {
+            try m.ply().write(to: dir.appendingPathComponent("scan_mm.ply"))
+            try m.stl().write(to: dir.appendingPathComponent("scan_mm.stl"))
+            let obj = dir.appendingPathComponent("scan.obj")
+            try m.objYUpMetres().write(to: obj)
+            o["files"] = ["object/scan_mm.ply", "object/scan_mm.stl", "object/scan.obj"]
+            let asset = MDLAsset(url: obj)
+            let usdz = dir.appendingPathComponent("scan.usdz")
+            if MDLAsset.canExportFileExtension("usdz") {
+                try asset.export(to: usdz)
+                o["files"] = ["object/scan_mm.ply", "object/scan_mm.stl", "object/scan.obj", "object/scan.usdz"]
+            }
+        } catch {
+            o["error"] = error.localizedDescription
+            Diagnostics.log("object scan export: \(error.localizedDescription)")
+        }
+        return o
+    }
+
     /// Recorder queue: final fit from the latest mesh, then object.json.
     func finish(folder: URL, anchors: [ARMeshAnchor]) {
         lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; lock.unlock()
@@ -165,6 +254,10 @@ final class ObjectTool: ObservableObject {
         o["seed"] = seed.map(SceneTap.vec) ?? NSNull()
         if let b = box {
             o["box"] = ["center": b.center, "size": b.size, "yaw": b.yaw, "supportY": b.supportY, "points": b.points] as [String: Any]
+            if let seed {
+                let (V, F) = ObjectTool.sceneMesh(anchors, near: seed, radius: Float(Self.radius))
+                o["scan"] = ObjectTool.writeScan(ObjectMesh.crop(vertices: V, faces: F, box: b), to: folder)
+            }
         } else {
             o["box"] = NSNull()
         }

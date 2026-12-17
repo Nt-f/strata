@@ -223,8 +223,15 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 ```json
 { "category": "table", "seed": [x,y,z],                 // tap point (project frame, metres)
   "box": { "center": [x,y,z], "size": [w,h,d], "yaw": rad, "supportY": y, "points": n } | null,
-  "fit_source": "scene-mesh", "fitted_at": "..." }
+  "fit_source": "scene-mesh", "fitted_at": "...",
+  "scan": { "triangles": n, "vertices": n, "triangles_in": n, "support_dropped": n,
+            "frame": "object CAD frame (Z up), millimetres", "files": ["object/scan_mm.ply", ...] } }
 ```
+The object's own mesh is cut from the LiDAR scene mesh on the phone with the same rules as the PC
+kit (`kit.py crop_object_mesh`; StrataCore `ObjectMesh.crop`, cross-checked by `verify_core.py`):
+`object/scan_mm.ply` and `object/scan_mm.stl` are in the object CAD frame (origin box base centre,
++X box local x, +Y = −box local z, +Z up, mm); `object/scan.obj` / `object/scan.usdz` are the same mesh
+Y-up in metres for viewing.
 `fixture.json`:
 ```json
 { "category": "smoke detector", "position": [x,y,z], "normal": [x,y,z],   // surface point + outward normal
