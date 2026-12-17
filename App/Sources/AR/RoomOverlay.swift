@@ -131,9 +131,16 @@ struct Legend: View {
                 row(Color(UIColor.systemTeal), "Fixture position")
                 row(Color(UIColor.systemPink), "Measurement points")
             }
-            if kind == "material" { row(.green, "Material sample square (30 cm)") }
-            Text("Speed bar: green = good, red = too fast (blur / tracking loss)").font(.caption2)
-            Text("Chips: green OK · orange warning · red problem").font(.caption2)
+            if kind == "material" { row(.green, "Material sample square (tapped surface)") }
+            row(dots: [.green, .yellow, .red], "Speed bar: green = good, yellow = careful, red = too fast (blur / tracking loss)")
+            Text("Status chips").font(.caption.bold()).padding(.top, 2)
+            row(.green, "OK (tracking, LiDAR, in room frame)")
+            row(.yellow, "Aligning to the room scan")
+            row(.orange, "Warning (low light, dropped frames, not aligned)")
+            row(.red, "Problem (no depth, too fast, hot)")
+            row(.teal, "RoomPlan progress")
+            row(.purple, "Loop-closure prompt")
+            row(.blue, "Info (exposure locked, saved)")
         }
         .padding(10)
         .frame(maxWidth: 300, alignment: .leading)

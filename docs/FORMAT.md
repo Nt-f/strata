@@ -215,7 +215,7 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 | `object` | AR bundle at 1440p (lighter) + stills; one tapped object | `object.json` |
 | `fixture` | posed stills only (`stills/`) of one small item (vent, smoke detector, outlet…) | `fixture.json` |
 | `photos` | posed stills only (placement / reference photos) | — |
-| `material` | AR bundle of a flat sample, torch toggled on/off, exposure locked | `material.json` |
+| `material` | AR bundle of a flat sample seen from up to 9 guided angles, exposure locked; torch toggled on/off only if enabled | `material.json` |
 | `reference` | Pro Camera bundle (`pro/`, unposed) | — |
 | `rig` | Rig bundle (`rig/`, unposed) | — |
 
@@ -235,10 +235,11 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 { "label": "oak floor", "applies_to": "floor|wall|ceiling|object:<asset-id>|",
   "plane": { "origin": [x,y,z], "normal": [x,y,z], "u": [x,y,z], "size": [0.30, 0.30] },   // origin = CENTRE of the square
   "grain_axis": "u|v|none",                 // wood grain / pattern direction in the plane (u = screen ↔ at tap)
-  "repeat_m": [w,h] | null, "torch": { "level": 1.0, "period_frames": 12, "ok": true },
+  "repeat_m": [w,h] | null, "torch": { "level": 1.0, "period_frames": 12, "enabled": false, "ok": false, "error": "torch disabled" },
+  "torch_enabled": false, "angle_bins_covered": 7, "angle_bins_total": 9,   // bin 0 = overhead (<25°), 1-8 = 45° sectors at 25-65°
   "exposure_locked": true, "white_balance_locked": true }
 ```
-In a material asset each `frames.jsonl` line also carries `"torch": 0|1` (the torch state the app
+With the torch disabled (the default) the PC fits in ambient mode. When it is enabled, each `frames.jsonl` line of a material asset also carries `"torch": 0|1` (the torch state the app
 requested for that frame) and `"torch_level"` (what the device reported, null if unknown); frames in
 the first 3 frames after a toggle are marked `"torch_settling": true`.
 

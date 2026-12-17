@@ -95,8 +95,12 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     var onFinished: ((URL) -> Void)?
     /// Live RoomPlan model while recording with RoomPlan (main thread).
     var onRoomUpdate: ((CapturedRoom) -> Void)?
+    private var saveWarnings: [String] = []      // q only
+    private var room0 = false                     // q only: this take ran RoomPlan
     /// Material mode: frames per torch phase (on N frames, off N frames).
     var torchPeriod = 12
+    /// Material mode: alternate the torch while recording (off = ambient-light capture).
+    var materialTorch = false
 
     weak var view: ARSCNView?
     var session: ARSession? { view?.session }
@@ -333,31 +337,13 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         let session = self.session
         let room = self.room
         self.room = nil
+        let hadRoom = room != nil
         q.async {
             self.recording = false
+            self.room0 = hadRoom
             let folder = self.folder
             let group = DispatchGroup()
-            if let v = self.video {
-                group.enter()
-                v.finish { group.leave() }
-            }
-            self.framesFile?.close()
-            self.depthWriter?.close()
-            self.smoothDepthWriter?.close()
-            self.featuresFile?.close()
-            if self.imuOn { self.log?.write(self.imu.stop()); self.imuOn = false }
-            self.log?.write("feature points logged: \(self.featureCount)")
-            self.log?.write("stop: \(self.frameIndex) frames, \(self.video?.dropped ?? 0) dropped, \(self.depthWriter?.count ?? 0) depth, \(self.stillIndex) stills")
-            if self.profile == .material { self.setTorch(false) }
-            if let folder, [.standard, .room, .object].contains(self.profile), let frame = session?.currentFrame {
-                let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
-                if !meshes.isEmpty {
-                    try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mesh"), withIntermediateDirectories: true)
-                    if let r = try? MeshExporter.export(anchors: meshes, to: folder.appendingPathComponent("mesh/mesh.ply")) {
-                        self.log?.write("mesh: \(r.vertices) vertices, \(r.faces) faces")
-                    }
-                }
-            }
+            self.saveWarnings = []
             // every finishing step is bounded: a callback that never fires must not hang the save
             func bounded(_ what: String, _ seconds: Double, _ body: (@escaping () -> Void) -> Void) {
                 group.enter()
@@ -371,12 +357,38 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     self.q.async { self.log?.write(String(format: "%@ finished in %.1f s", what, Date().timeIntervalSince(t0))) }
                     group.leave()
                 }
-                self.q.asyncAfter(deadline: .now() + seconds) {
+                // the timer runs off `q`, so it fires even if `q` is busy
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
                     lock.lock(); let pending = !left; lock.unlock()
-                    if pending { self.log?.write("\(what) timed out after \(Int(seconds)) s; saving without it"); Diagnostics.log("save: \(what) timed out") }
+                    if pending {
+                        self.q.async { self.saveWarnings.append("\(what) timed out after \(Int(seconds)) s"); self.log?.write("\(what) timed out after \(Int(seconds)) s; saving without it") }
+                        Diagnostics.log("save: \(what) timed out")
+                    }
                     leave()
                 }
                 body(leave)
+            }
+            if let v = self.video {
+                self.publish { $0.saving = "Finishing video…" }
+                bounded("video", 30) { leave in v.finish { leave() } }
+            }
+            self.framesFile?.close()
+            self.depthWriter?.close()
+            self.smoothDepthWriter?.close()
+            self.featuresFile?.close()
+            if self.imuOn { self.log?.write(self.imu.stop()); self.imuOn = false }
+            self.log?.write("feature points logged: \(self.featureCount)")
+            self.log?.write("stop: \(self.frameIndex) frames, \(self.video?.dropped ?? 0) dropped, \(self.depthWriter?.count ?? 0) depth, \(self.stillIndex) stills")
+            if self.profile == .material { self.setTorch(false) }
+            if let folder, [.standard, .room, .object].contains(self.profile), let frame = session?.currentFrame {
+                self.publish { $0.saving = "Exporting LiDAR mesh…" }
+                let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
+                if !meshes.isEmpty {
+                    try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mesh"), withIntermediateDirectories: true)
+                    if let r = try? MeshExporter.export(anchors: meshes, to: folder.appendingPathComponent("mesh/mesh.ply")) {
+                        self.log?.write("mesh: \(r.vertices) vertices, \(r.faces) faces")
+                    }
+                }
             }
             if let folder, self.settings.saveWorldMap, let session {
                 self.publish { $0.saving = "Saving world map…" }
@@ -393,21 +405,24 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             }
             if let room, let folder {
                 self.publish { $0.saving = "Building room model (RoomPlan)…" }
-                bounded("RoomPlan", 60) { leave in
+                bounded("RoomPlan", 120) { leave in
                     room.stop(exportTo: folder.appendingPathComponent("room")) { msg in
                         self.q.async { self.log?.write("room: \(msg)") }
                         leave()
                     }
                 }
             }
-            if self.video != nil { self.publish { $0.saving = $0.saving ?? "Finishing video…" } }
             group.notify(queue: self.q) {
                 self.publish { $0.saving = "Sealing capture…" }
                 // stills may still be encoding: give them a moment, then seal the bundle
                 self.q.asyncAfter(deadline: .now() + 1.0) {
                     self.stillsFile?.close()
                     self.stillDepth?.close()
-                    if let e = self.video?.error { self.log?.write("video writer error: \(e.localizedDescription)") }
+                    if let e = self.video?.error { self.log?.write("video writer error: \(e.localizedDescription)"); self.saveWarnings.append("video: \(e.localizedDescription)") }
+                    if self.room0, let folder, !FileManager.default.fileExists(atPath: folder.appendingPathComponent("room/room.json").path) {
+                        self.saveWarnings.append("RoomPlan model missing: this room can't anchor the project; scan the room again")
+                    }
+                    let warnings = self.saveWarnings
                     if let folder { self.onWillFinish?(folder, session?.currentFrame) }
                     self.writeMeta(final: true)
                     self.log?.close()
@@ -423,6 +438,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     DispatchQueue.main.async {
                         self.lastCapture = folder
                         self.hud.saving = nil
+                        if !warnings.isEmpty { self.hud.message = "Saved with problems: " + warnings.joined(separator: "; ") }
                         self.state = .idle
                         if let folder { self.onFinished?(folder) }
                         UIApplication.shared.isIdleTimerDisabled = false
@@ -561,7 +577,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             featureCount += pts.count
         }
         var torchReq: Int?, torchLevel: Double?, settling = false
-        if profile == .material {
+        if profile == .material && materialTorch {
             let want = (i / max(1, torchPeriod)) % 2 == 0
             if want != torchOn || i == 0 { setTorch(want); torchOn = want; torchLastToggle = i }
             torchReq = torchOn ? 1 : 0
@@ -799,6 +815,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func clearMessage() { hud.message = nil }
+    func hud_message(_ m: String) { hud.message = m }
 
     // MARK: metadata
 
@@ -825,6 +842,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             meta["path_length_m"] = pathLength
             meta["coverage"] = coverageFrac
             meta["finished"] = true
+            if !saveWarnings.isEmpty { meta["save_warnings"] = saveWarnings }
         }
         CaptureStore.shared.decorate(&meta, folder: folder)
         if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
@@ -866,8 +884,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Material mode summary for material.json (recorder queue).
     var torchReport: [String: Any] {
-        ["level": Double(AVCaptureDevice.maxAvailableTorchLevel), "period_frames": torchPeriod,
-         "ok": torchEverActive && torchError == nil, "error": torchError ?? NSNull()]
+        ["level": Double(AVCaptureDevice.maxAvailableTorchLevel), "period_frames": torchPeriod, "enabled": materialTorch,
+         "ok": materialTorch && torchEverActive && torchError == nil, "error": torchError ?? (materialTorch ? NSNull() : "torch disabled" as Any)]
     }
 
     // MARK: helpers

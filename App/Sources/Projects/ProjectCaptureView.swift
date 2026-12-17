@@ -119,6 +119,10 @@ struct ProjectARView: View {
             ARViewContainer(recorder: rec, showCoverage: rec.settings.coverageOverlay && kind != .fixture && kind != .photos)
                 .ignoresSafeArea()
                 .onTapGesture(coordinateSpace: .local) { p in tapped(p) }
+            if kind == .fixture && rec.state == .idle {
+                Image(systemName: "plus").font(.system(size: 34, weight: .light)).foregroundStyle(.yellow)
+                    .shadow(color: .black, radius: 2).allowsHitTesting(false).ignoresSafeArea()
+            }
             VStack(spacing: 8) {
                 topBar
                 HStack(alignment: .top) {
@@ -130,6 +134,10 @@ struct ProjectARView: View {
                 if rec.state == .finishing {
                     HStack(spacing: 8) { ProgressView().tint(.white); Text(rec.hud.saving ?? "Saving…").font(.callout.bold()) }
                         .padding(10).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                }
+                if let m = rec.hud.message {
+                    Text(m).font(.footnote).padding(8).background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                        .onTapGesture { rec.clearMessage() }
                 }
                 toolPanel
                 bottomBar
@@ -197,13 +205,8 @@ struct ProjectARView: View {
         case .object: object.tap(rec.view, at: p)
         case .material: if rec.state == .idle { material.tap(rec.view, at: p) }
         case .fixture:
-            if fixture.measuring { _ = fixture.tap(rec.view, at: p); return }
-            guard rec.state == .idle, rec.canStart else { return }
-            if fixture.tap(rec.view, at: p) {
-                namer.stem = fixture.category.capitalized
-                rec.settings = settings.s
-                rec.start(name: namer.name)
-            }
+            // after placing, taps mark the two edges for the size
+            if rec.state == .recording { fixture.measureTap(rec.view, at: p) }
         default: break
         }
     }
@@ -313,19 +316,39 @@ struct ProjectARView: View {
                     if rec.state == .idle { namer.name = ProjectStore.shared.nextName(in: project, stem: c.capitalized) }
                 }.disabled(customCategory.isEmpty)
             }
-            if rec.state == .recording {
-                Text("Take 2–3 photos: one close, one showing where it sits.").font(.caption)
-                HStack {
-                    Toggle("Measure", isOn: $fixture.measuring).toggleStyle(.button)
-                    if let l = fixture.length { Text(String(format: "%.1f cm", l * 100)).font(.headline.monospacedDigit()) }
-                    else if fixture.measuring { Text("Tap two points").font(.caption) }
-                }
+            if rec.state == .idle {
+                step(1, done: true, "Type: \(fixture.category)")
+                step(2, done: false, rec.canStart ? "Aim the + at the middle of the \(fixture.category) and press Place" : "Wait for alignment with the room…")
             } else {
-                Text(rec.canStart ? "Tap a \(fixture.category) to place it and start" : "Wait for alignment…").font(.callout)
+                step(1, done: true, "Placed \(namer.name)")
+                HStack {
+                    step(2, done: fixture.length != nil, fixture.length.map { String(format: "Size %.1f cm", $0 * 100) }
+                         ?? (fixture.measureA == nil ? "Size: tap one edge of it" : "Size: now tap the opposite edge"))
+                    if fixture.measureA != nil { Button("Redo") { fixture.clearMeasure() }.font(.caption) }
+                }
+                step(3, done: rec.hud.stills >= 2, "Photos \(min(rec.hud.stills, 2))/2: one close-up, one showing where it sits (shutter)")
+                step(4, done: false, "Press Save fixture. Size and photos are optional.")
             }
         }
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func step(_ n: Int, done: Bool, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: done ? "checkmark.circle.fill" : "\(n).circle").foregroundStyle(done ? .green : .white)
+            Text(text).font(.callout)
+        }
+    }
+
+    /// Places the fixture at the screen-centre crosshair and starts its short recording.
+    private func placeFixture() {
+        guard rec.state == .idle, rec.canStart, let v = rec.view else { return }
+        let c = CGPoint(x: v.bounds.midX, y: v.bounds.midY)
+        guard fixture.place(v, at: c) else { rec.hud_message("Nothing found under the + : move closer or aim at a surface"); return }
+        namer.stem = fixture.category.capitalized
+        rec.settings = settings.s
+        rec.start(name: namer.name)
     }
 
     private var materialPanel: some View {
@@ -344,18 +367,32 @@ struct ProjectARView: View {
             }
             .pickerStyle(.segmented)
             .disabled(rec.state != .idle)
-            if material.origin == nil {
-                Text("Tap a flat, evenly lit patch of the material").font(.callout)
-            } else {
-                HStack {
-                    Text("Angles \(material.covered.count)/\(MaterialTool.binCount)").font(.headline.monospacedDigit())
-                    if let d = material.distance {
-                        let ok = d > 0.2 && d < 0.45
-                        Text(String(format: "%.0f cm", d * 100)).foregroundStyle(ok ? .green : .orange).font(.headline.monospacedDigit())
-                    }
+            HStack {
+                Picker("Sample", selection: $material.size) {
+                    Text("30 cm").tag(Float(0.30))
+                    Text("60 cm").tag(Float(0.60))
+                    Text("1.2 m").tag(Float(1.20))
                 }
-                Text("Torch flashes on/off. Sweep slowly over the square from straight above to ~60°, 20–45 cm away, all around.")
-                    .font(.caption2).foregroundStyle(.secondary)
+                .pickerStyle(.segmented)
+                Toggle("Torch", isOn: $material.useTorch).font(.caption).fixedSize()
+            }
+            .disabled(rec.state != .idle)
+            HStack(alignment: .center, spacing: 10) {
+                if material.origin != nil { MaterialDial(tool: material) }
+                VStack(alignment: .leading, spacing: 4) {
+                    if material.origin != nil {
+                        HStack {
+                            Text("Angles \(material.covered.count)/\(MaterialTool.binCount)").font(.headline.monospacedDigit())
+                                .foregroundStyle(material.covered.count >= MaterialTool.goodCount ? .green : .primary)
+                            if let d = material.distance {
+                                let ok = d > material.near && d < material.far
+                                Text(String(format: "%.0f cm", d * 100)).foregroundStyle(ok ? .green : .orange).font(.headline.monospacedDigit())
+                            }
+                        }
+                    }
+                    Text(rec.state == .recording || material.origin == nil ? material.hint : "Press record, then visit the balls")
+                        .font(.callout)
+                }
             }
         }
         .padding(10)
@@ -402,17 +439,21 @@ struct ProjectARView: View {
                 .opacity(rec.state == .recording ? 1 : 0.3)
                 Spacer()
                 if kind == .fixture {
-                    Button(rec.state == .recording ? "Done" : "Tap a fixture") {
-                        if rec.state == .recording { fixture.freeze(); rec.stop() }
+                    if rec.state == .idle {
+                        Button { placeFixture() } label: { Label("Place", systemImage: "plus.viewfinder").font(.headline) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!rec.canStart)
+                    } else {
+                        Button { fixture.freeze(); rec.stop() } label: { Label("Save fixture", systemImage: "checkmark").font(.headline) }
+                            .buttonStyle(.borderedProminent).tint(.green)
+                            .disabled(rec.state != .recording)
                     }
-                    .font(.headline)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(rec.state != .recording)
                 } else {
                     RecordButton(recording: rec.state == .recording, busy: rec.state == .finishing) {
                         if rec.state == .idle {
                             guard rec.canStart, kind != .material || material.origin != nil else { return }
                             rec.settings = settings.s
+                            rec.materialTorch = kind == .material && material.useTorch
                             rec.start(name: namer.name)
                         } else {
                             if kind == .material { material.freeze() }

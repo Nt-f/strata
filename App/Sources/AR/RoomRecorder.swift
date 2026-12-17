@@ -51,7 +51,8 @@ final class RoomRecorder: NSObject, RoomCaptureSessionDelegate {
                 }
             }
         }
-        session.stop(pauseARSession: false)
+        // RoomPlan expects its session to be driven from the main thread
+        DispatchQueue.main.async { self.session.stop(pauseARSession: false) }
     }
 
     /// Flat, stable element list (docs/FORMAT.md → RoomPlan elements), independent of Apple's Codable layout.

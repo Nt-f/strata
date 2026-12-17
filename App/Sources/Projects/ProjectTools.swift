@@ -193,20 +193,24 @@ final class FixtureTool: ObservableObject {
         return Double(simd_distance(a, b))
     }
 
-    /// Returns true when this tap placed the fixture (the caller then starts recording).
-    func tap(_ view: ARSCNView?, at p: CGPoint) -> Bool {
+    /// Places the fixture at a screen point (the crosshair). False if nothing was hit.
+    func place(_ view: ARSCNView?, at p: CGPoint) -> Bool {
         guard let h = SceneTap.hit(view, at: p) else { return false }
-        if measuring {
-            if measureA == nil || measureB != nil { measureA = h.point; measureB = nil } else { measureB = h.point }
-            redraw()
-            return false
-        }
         position = h.point
         normal = h.normal
         measureA = nil; measureB = nil
         redraw()
         return true
     }
+
+    /// Size: first tap = one edge, second = the opposite edge; a third tap starts over.
+    func measureTap(_ view: ARSCNView?, at p: CGPoint) {
+        guard let h = SceneTap.hit(view, at: p) else { return }
+        if measureA == nil || measureB != nil { measureA = h.point; measureB = nil } else { measureB = h.point }
+        redraw()
+    }
+
+    func clearMeasure() { measureA = nil; measureB = nil; redraw() }
 
     func reset() {
         position = nil; normal = nil; measureA = nil; measureB = nil; measuring = false
@@ -258,15 +262,34 @@ final class MaterialTool: ObservableObject {
     @Published var appliesTo = "floor"
     /// Wood grain / pattern direction: "u" = left↔right on screen when tapped, "v" = up↕down, "none".
     @Published var grain = "none"
+    /// Flash the torch on/off while recording (flash-only PBR fit on the PC). Off = ambient-light fit.
+    @Published var useTorch = false
     @Published var covered = Set<Int>()
     @Published var distance: Double?
-    let size: Float = 0.30
+    @Published private(set) var current: Int?          // bin the camera is in right now
+    @Published private(set) var next: Int?             // suggested next bin
+    @Published private(set) var camAz: Double?          // camera azimuth around the sample (deg, 0 = +u)
+    @Published private(set) var camTilt: Double?        // camera tilt from the normal (deg)
+    /// Sample square edge (m). Bigger for large patterns (planks, tiles); the guide distance scales with it.
+    @Published var size: Float = 0.60 { didSet { if origin != nil { draw() } } }
     let node = SCNNode()
+    private var beacons: [SCNNode] = []
+    private var line: SCNNode?
     private let lock = NSLock()
     private var snapshot: [String: Any] = [:]
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     static let targets = ["floor", "wall", "ceiling", "object", "other"]
-    static let binCount = 17
+    /// 0 = straight above (tilt < 25°); 1…8 = 45° sectors at 25–65° tilt.
+    static let binCount = 9
+    /// Enough for a usable fit (overhead + four sides); all nine is best.
+    static let goodCount = 5
+    static let guideTilt: Float = 42 * .pi / 180
+    /// Where the guide balls float: far enough that the whole square is in view and tracking holds.
+    var guideDistance: Float { max(0.5, size * 1.1 + 0.2) }
+    /// Accepted camera distance (m).
+    var near: Double { 0.25 }
+    var far: Double { Double(guideDistance) * 2.2 }
 
     func tap(_ view: ARSCNView?, at p: CGPoint) {
         guard let h = SceneTap.hit(view, at: p), let cam = view?.session.currentFrame?.camera.transform else { return }
@@ -281,8 +304,19 @@ final class MaterialTool: ObservableObject {
         draw()
     }
 
+    private var vAxis: SIMD3<Float> { simd_cross(normal, u) }
+
+    /// Direction from the sample to the guide position of a bin.
+    func direction(of bin: Int) -> SIMD3<Float> {
+        if bin == 0 { return normal }
+        let az = Float(bin - 1) * .pi / 4 + .pi / 8          // sector centre
+        let side = cos(az) * u + sin(az) * vAxis
+        return simd_normalize(cos(Self.guideTilt) * normal + sin(Self.guideTilt) * side)
+    }
+
     private func draw() {
         node.childNodes.forEach { $0.removeFromParentNode() }
+        beacons = []
         guard let o = origin else { return }
         let plane = SCNPlane(width: CGFloat(size), height: CGFloat(size))
         let m = SCNMaterial()
@@ -291,8 +325,7 @@ final class MaterialTool: ObservableObject {
         m.isDoubleSided = true
         plane.materials = [m]
         let pn = SCNNode(geometry: plane)
-        let v = simd_cross(normal, u)
-        pn.simdOrientation = simd_quatf(simd_float3x3(columns: (u, v, normal)))
+        pn.simdOrientation = simd_quatf(simd_float3x3(columns: (u, vAxis, normal)))
         pn.simdPosition = o + normal * 0.002
         node.addChildNode(pn)
         let edge = SCNBox(width: CGFloat(size), height: CGFloat(size), length: 0.001, chamferRadius: 0)
@@ -305,38 +338,100 @@ final class MaterialTool: ObservableObject {
         en.simdOrientation = pn.simdOrientation
         en.simdPosition = pn.simdPosition
         node.addChildNode(en)
+        // guide: one ball per viewing position; walk the phone to each and hold it there, aimed at the square
+        for b in 0..<Self.binCount {
+            let ball = SCNNode(geometry: SCNSphere(radius: CGFloat(0.02 + guideDistance * 0.02)))
+            ball.simdPosition = o + direction(of: b) * guideDistance
+            node.addChildNode(ball)
+            beacons.append(ball)
+        }
+        recolor()
     }
 
-    /// View-angle bin (0 = within 20° of the normal, 1…8 = 20–40°, 9…16 = 40–60°) for a camera position.
-    func bin(camera c: SIMD3<Float>) -> (bin: Int?, distance: Double)? {
+    private func recolor() {
+        for (b, n) in beacons.enumerated() {
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            let c: UIColor = covered.contains(b) ? .systemGreen : b == next ? .systemYellow : .white.withAlphaComponent(0.55)
+            m.diffuse.contents = c
+            n.geometry?.materials = [m]
+            n.removeAllActions()
+            n.scale = SCNVector3(1, 1, 1)
+            if b == next && !covered.contains(b) {
+                n.runAction(.repeatForever(.sequence([.scale(to: 1.5, duration: 0.45), .scale(to: 1.0, duration: 0.45)])))
+            }
+        }
+        line?.removeFromParentNode()
+        line = nil
+        if let o = origin, let nx = next {
+            let a = o + normal * 0.01, b = o + direction(of: nx) * (guideDistance - 0.03)
+            let src = SCNGeometrySource(vertices: [SCNVector3(a.x, a.y, a.z), SCNVector3(b.x, b.y, b.z)])
+            let el = SCNGeometryElement(indices: [UInt16(0), 1], primitiveType: .line)
+            let g = SCNGeometry(sources: [src], elements: [el])
+            let m = SCNMaterial(); m.diffuse.contents = UIColor.systemYellow; m.lightingModel = .constant
+            g.materials = [m]
+            let ln = SCNNode(geometry: g)
+            node.addChildNode(ln)
+            line = ln
+        }
+    }
+
+    /// View-angle bin for a camera position (nil when too oblique).
+    func bin(camera c: SIMD3<Float>) -> (bin: Int?, distance: Double, az: Double, tilt: Double)? {
         guard let o = origin else { return nil }
         let d = c - o
         let dist = Double(simd_length(d))
         guard dist > 1e-3 else { return nil }
         let cosT = Double(simd_dot(d, normal)) / dist
-        let theta = acos(max(-1, min(1, cosT))) * 180 / .pi
-        let v = simd_cross(normal, u)
-        var az = atan2(Double(simd_dot(d, v)), Double(simd_dot(d, u))) * 180 / .pi
+        let tilt = acos(max(-1, min(1, cosT))) * 180 / .pi
+        var az = atan2(Double(simd_dot(d, vAxis)), Double(simd_dot(d, u))) * 180 / .pi
         if az < 0 { az += 360 }
         let sector = min(7, Int(az / 45))
-        if theta < 20 { return (0, dist) }
-        if theta < 40 { return (1 + sector, dist) }
-        if theta < 60 { return (9 + sector, dist) }
-        return (nil, dist)
+        if tilt < 25 { return (0, dist, az, tilt) }
+        if tilt < 65 { return (1 + sector, dist, az, tilt) }
+        return (nil, dist, az, tilt)
     }
 
     /// Main-thread HUD tick.
     func update(camera: simd_float4x4, recording: Bool) {
         let c = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
-        guard let r = bin(camera: c) else { distance = nil; return }
+        guard let o = origin, let r = bin(camera: c) else { distance = nil; current = nil; return }
         distance = r.distance
-        if recording, let b = r.bin, r.distance > 0.15, r.distance < 0.5, !covered.contains(b) { covered.insert(b) }
+        camAz = r.az
+        camTilt = r.tilt
+        // pointing at the square? (the sample must be near the image centre)
+        let fwd = -SIMD3<Float>(camera.columns.2.x, camera.columns.2.y, camera.columns.2.z)
+        let aimed = simd_dot(simd_normalize(o - c), fwd) > cos(Float(25) * .pi / 180)
+        current = r.bin
+        var changed = false
+        if recording, aimed, let b = r.bin, r.distance > near, r.distance < far, !covered.contains(b) {
+            covered.insert(b)
+            haptic.impactOccurred()
+            changed = true
+        }
+        // next target: the uncovered bin nearest to where the camera is now
+        let here = simd_normalize(c - o)
+        let nx = (0..<Self.binCount).filter { !covered.contains($0) }.max { simd_dot(direction(of: $0), here) < simd_dot(direction(of: $1), here) }
+        if nx != next { next = nx; changed = true }
+        if changed { recolor() }
+    }
+
+    /// Plain-language hint for the panel.
+    var hint: String {
+        guard origin != nil else { return "Tap a flat, evenly lit patch of the material" }
+        if covered.count == Self.binCount { return "All angles covered: stop recording" }
+        if let d = distance, d < near { return "Too close: back off a little" }
+        if let d = distance, d > far { return String(format: "Too far: come within about %.0f cm", Double(guideDistance) * 100) }
+        if let t = camTilt, t >= 65 { return "Too low: raise the phone above the square" }
+        guard let nx = next else { return "" }
+        if nx == 0 { return "Hold the phone straight above the square, aimed down at it" }
+        return "Move to the yellow ball and aim at the square (\(covered.count)/\(Self.binCount), \(Self.goodCount) is enough)"
     }
 
     func freeze() {
         var o: [String: Any] = ["label": label.isEmpty ? "material" : label, "applies_to": appliesTo,
                                 "repeat_m": NSNull(), "exposure_locked": true, "white_balance_locked": true,
-                                "grain_axis": grain,
+                                "grain_axis": grain, "torch_enabled": useTorch,
                                 "angle_bins_covered": covered.count, "angle_bins_total": Self.binCount]
         if let p = origin {
             o["plane"] = ["origin": SceneTap.vec(p), "normal": SceneTap.vec(normal), "u": SceneTap.vec(u),
@@ -352,5 +447,39 @@ final class MaterialTool: ObservableObject {
         lock.lock(); var o = snapshot; lock.unlock()
         o["torch"] = torch
         SceneTap.writeJSON(o, to: folder.appendingPathComponent("material.json"))
+    }
+}
+
+/// Top-down dial of the nine viewing positions around the sample: centre = overhead, ring = the
+/// eight sides. Green = done, yellow = next, white dot = where the phone is now.
+struct MaterialDial: View {
+    @ObservedObject var tool: MaterialTool
+    var body: some View {
+        Canvas { ctx, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            let R = min(size.width, size.height) / 2 - 2, r0 = R * 0.33
+            func color(_ b: Int) -> Color {
+                tool.covered.contains(b) ? .green : b == tool.next ? .yellow : .white.opacity(0.25)
+            }
+            for s in 0..<8 {
+                // screen: +u to the right, +v up (angles counter-clockwise)
+                let a0 = -Double(s) * .pi / 4, a1 = a0 - .pi / 4
+                var p = Path()
+                p.addArc(center: c, radius: R, startAngle: .radians(a0), endAngle: .radians(a1), clockwise: true)
+                p.addArc(center: c, radius: r0 + 2, startAngle: .radians(a1), endAngle: .radians(a0), clockwise: false)
+                p.closeSubpath()
+                ctx.fill(p, with: .color(color(s + 1)))
+                ctx.stroke(p, with: .color(.black.opacity(0.5)), lineWidth: 1)
+            }
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - r0, y: c.y - r0, width: 2 * r0, height: 2 * r0)), with: .color(color(0)))
+            if let az = tool.camAz, let t = tool.camTilt {
+                let rr = min(1, t / 65) * Double(R)
+                let a = -az * .pi / 180
+                let p = CGPoint(x: c.x + CGFloat(cos(a) * rr), y: c.y + CGFloat(sin(a) * rr))
+                ctx.fill(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.white))
+                ctx.stroke(Path(ellipseIn: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)), with: .color(.black), lineWidth: 1.5)
+            }
+        }
+        .frame(width: 84, height: 84)
     }
 }
