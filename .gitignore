@@ -1,0 +1,8 @@
+*.xcodeproj/
+.build/
+.swiftpm/
+DerivedData/
+build.log
+__pycache__/
+*.p8
+App/Info.plist

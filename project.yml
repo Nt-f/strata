@@ -1,0 +1,65 @@
+name: Strata
+options:
+  bundleIdPrefix: com.ntf
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+packages:
+  StrataCore:
+    path: Packages/StrataCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+targets:
+  Strata:
+    type: application
+    platform: iOS
+    sources:
+      - App/Sources
+      - App/Resources
+    dependencies:
+      - package: StrataCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Strata
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown]
+        UIRequiresFullScreen: true
+        UIRequiredDeviceCapabilities: [arkit]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Strata records the camera, LiDAR depth and motion to build 3D Gaussian-splat and room captures.
+        NSMotionUsageDescription: Strata logs device motion with each photo so poses can be solved later.
+        NSLocalNetworkUsageDescription: Strata serves your captures to your computer over Wi-Fi when you turn on Wi-Fi transfer.
+        NSBonjourServices: [_strata._tcp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ntf.strata
+        PRODUCT_NAME: Strata
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        SUPPORTS_MACCATALYST: false
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: false
+schemes:
+  Strata:
+    build:
+      targets:
+        Strata: all
+    run:
+      config: Debug
+    archive:
+      config: Release
