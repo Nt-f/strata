@@ -7,26 +7,26 @@ import SwiftUI
 final class AssetNamer: ObservableObject {
     let project: ProjectItem
     let kind: AssetKind
-    @Published var name: String { didSet { lock.lock(); _name = name; lock.unlock() } }
+    @Published var name: String { didSet { lock.lock(); lockedName = name; lock.unlock() } }
     /// Optional stem override (fixtures are named after their category: "Vent 2").
-    var stem: String? { didSet { lock.lock(); _stem = stem; lock.unlock() } }
+    var stem: String? { didSet { lock.lock(); lockedStem = stem; lock.unlock() } }
     // copies readable from any thread (recorders ask for folders from main or their own queues)
     private let lock = NSLock()
-    private var _name = ""
-    private var _stem: String?
+    private var lockedName = ""
+    private var lockedStem: String?
 
     init(project: ProjectItem, kind: AssetKind) {
         self.project = project
         self.kind = kind
         name = ProjectStore.shared.nextName(in: project, stem: kind.stem)
-        _name = name
+        lockedName = name
     }
 
     func install() {
         CaptureStore.shared.setAssetProvider { [weak self] in
             guard let self else { return nil }
             self.lock.lock()
-            let t = self._name.trimmingCharacters(in: .whitespaces), stem = self._stem
+            let t = self.lockedName.trimmingCharacters(in: .whitespaces), stem = self.lockedStem
             self.lock.unlock()
             let n = t.isEmpty ? ProjectStore.shared.nextName(in: self.project, stem: stem ?? self.kind.stem) : t
             return ProjectStore.shared.newAsset(in: self.project, kind: self.kind, name: n)

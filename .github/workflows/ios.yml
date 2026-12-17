@@ -20,8 +20,23 @@ jobs:
     name: Core tests (Linux)
     runs-on: ubuntu-latest
     container: swift:6.2
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # macOS minutes are expensive (10x on private repos): only build the app when app inputs changed
+      - id: diff
+        name: Did the app change?
+        run: |
+          git config --global --add safe.directory "$PWD"
+          app=true
+          if [ "${{ github.event_name }}" = "push" ] && files=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" 2>/dev/null); then
+            echo "$files" | grep -qE '^(App/|Packages/|project.yml|ci/|\.github/)' || app=false
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "app changed: $app"
       - name: swift test
         working-directory: Packages/StrataCore
         run: mkdir -p /tmp/core-out && STRATA_TEST_OUT=/tmp/core-out swift test
@@ -34,6 +49,7 @@ jobs:
   ios:
     name: iOS build (TestFlight when signing secrets are set)
     needs: core
+    if: needs.core.outputs.app == 'true'
     runs-on: macos-26
     timeout-minutes: 45
     env:

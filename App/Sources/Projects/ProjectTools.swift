@@ -92,20 +92,20 @@ final class ObjectTool: ObservableObject {
     private let fitQ = DispatchQueue(label: "strata.boxfit", qos: .userInitiated)
     private var fitting = false
     private let lock = NSLock()
-    private var _box: UprightBox?
-    private var _seed: SIMD3<Float>?
-    private var _category = "table"
+    private var lockedBox: UprightBox?
+    private var lockedSeed: SIMD3<Float>?
+    private var lockedCategory = "table"
     static let radius = 1.5
 
     static let categories = ["table", "desk", "chair", "sofa", "bed", "shelf", "cabinet", "dresser", "lamp",
                              "plant", "tv", "appliance", "other"]
 
-    func setCategory(_ c: String) { category = c; lock.lock(); _category = c; lock.unlock() }
+    func setCategory(_ c: String) { category = c; lock.lock(); lockedCategory = c; lock.unlock() }
 
     func tap(_ view: ARSCNView?, at p: CGPoint) {
         guard let h = SceneTap.hit(view, at: p) else { return }
         seed = h.point
-        lock.lock(); _seed = h.point; _box = nil; lock.unlock()
+        lock.lock(); lockedSeed = h.point; lockedBox = nil; lock.unlock()
         box = nil
         node.childNodes.forEach { $0.removeFromParentNode() }
         let m = SceneTap.marker(color: .systemYellow)
@@ -127,7 +127,7 @@ final class ObjectTool: ObservableObject {
                 self.fitting = false
                 guard let b else { return }
                 self.box = b
-                self.lock.lock(); self._box = b; self.lock.unlock()
+                self.lock.lock(); self.lockedBox = b; self.lock.unlock()
                 self.show(b)
             }
         }
@@ -156,7 +156,7 @@ final class ObjectTool: ObservableObject {
 
     /// Recorder queue: final fit from the latest mesh, then object.json.
     func finish(folder: URL, anchors: [ARMeshAnchor]) {
-        lock.lock(); let seed = _seed; var box = _box; let cat = _category; lock.unlock()
+        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; lock.unlock()
         if let seed {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
             if let b = BoxFitter.fit(points: MeshSampler.points(anchors, center: s, radius: Self.radius), seed: s, radius: Self.radius) { box = b }
