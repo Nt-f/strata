@@ -437,7 +437,11 @@ def build_object(a, kit, warnings, photos_out):
     if not a["relocalized"]:
         warnings.append("%s: object not relocalized into the project frame; not placed" % a["id"])
     if not box:
-        warnings.append("%s: object.json has no fitted box" % a["id"])
+        if oj.get("extract") == "later":
+            warnings.append("%s: scan-only object (seed %s): not placed until it is extracted from the scan"
+                            % (a["id"], "set" if oj.get("seed") else "missing"))
+        else:
+            warnings.append("%s: object.json has no fitted box" % a["id"])
     else:
         box = dict(box)
         box["yaw"] = float(box.get("yaw", 0.0))

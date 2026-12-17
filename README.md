@@ -19,10 +19,11 @@ project list (swipe or long-press). **?** explains the current mode and what's o
    windows blue. Its ARKit world map becomes the project's *anchor*. Every later capture loads that map
    and waits ("Finding your place…") until ARKit has relocalized into it, so everything lands in the same
    room coordinates. *Skip* records without aligning; the capture is then flagged "Not lined up".
-2. **Objects** (about a dozen). Pick what it is, aim the + and press Select. An upright box is fitted from
-   the LiDAR mesh; fix it with the +/− width, depth, height and turn controls. **Start scan** freezes the
-   box: exactly that box is saved (`object.json`, `fit_source: user-confirmed`), and the cut-out mesh
-   preview fills in while you walk around. Optional *Add fine detail* runs Apple Object Capture.
+2. **Objects** (about a dozen). Type what it is (or leave it blank for "Object 1"), aim the + at it,
+   press **Start scan** and walk around it. It's a plain LiDAR scan (1440p stream, dense stills, scene mesh); the
+   point under the + is saved as `seed`, and the object is cut out of the scan later (`object.json` has
+   `box: null, extract: "later"`). The phone no longer fits a box: LiDAR is too coarse to isolate small
+   things. For small or detailed objects use *Add fine detail* (Apple Object Capture) after saving.
 3. **Fixtures**: small things fixed to a wall or ceiling (vents, outlets, switches, lights, smoke
    detectors). Pick the type, aim the + and press Place, take 2 photos, optionally tap two edges to
    measure it, then **Save**.

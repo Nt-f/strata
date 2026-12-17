@@ -23,7 +23,8 @@ final class ARCaptureModel: ObservableObject {
 
     @Published var saved: SavedTake?
     @Published var meshOn = false
-    @Published var materialName = ""
+    /// What the user typed as the name (objects, materials). Empty = automatic ("Object 3").
+    @Published var typedName = ""
     let anchorName: String?
 
     var profile: ARProfile {
@@ -59,7 +60,11 @@ final class ARCaptureModel: ObservableObject {
         rec.settings = settings
         rec.anchorMap = anchorMap
         if kind == .fixture { namer.setStem(fixture.category.capitalized) }
-        if kind == .object { namer.setStem(object.category.capitalized) }
+        if kind == .object {
+            // show the LiDAR mesh so you can see what's been covered around the object
+            meshOn = true
+            liveMesh.enabled = true
+        }
 
         let (object, fixture, material) = (self.object, self.fixture, self.material)
         rec.onWillFinish = { [weak rec] folder, frame in
@@ -95,7 +100,6 @@ final class ARCaptureModel: ObservableObject {
     /// Twice a second: live box fit, material angle guide, classified mesh.
     func tick() {
         switch kind {
-        case .object: if saved == nil { object.refit(rec.view) }
         case .material:
             if let t = rec.session?.currentFrame?.camera.transform { material.update(camera: t, recording: rec.state == .recording) }
         default: break
@@ -116,7 +120,6 @@ final class ARCaptureModel: ObservableObject {
     func tapped(_ p: CGPoint) {
         guard rec.state == .idle || kind == .fixture else { return }
         switch kind {
-        case .object: if rec.state == .idle { saved = nil; object.tap(rec.view, at: p) }
         case .material: if rec.state == .idle { saved = nil; material.tap(rec.view, at: p) }
         case .fixture: if rec.state == .recording { fixture.measureTap(rec.view, at: p) }
         default: break
@@ -125,23 +128,11 @@ final class ARCaptureModel: ObservableObject {
 
     // MARK: actions
 
-    func selectObjectAtCentre() {
-        saved = nil
-        guard let c = screenCentre else { return }
-        object.tap(rec.view, at: c)
-        if object.seed == nil { rec.hud_message("Nothing under the +. Move closer and aim at the object itself.") }
-    }
-
     func selectMaterialAtCentre() {
         saved = nil
         guard let c = screenCentre else { return }
         material.tap(rec.view, at: c)
         if material.origin == nil { rec.hud_message("No surface under the +. Move closer and aim at a flat area.") }
-    }
-
-    func setObjectCategory(_ c: String) {
-        object.setCategory(c)
-        namer.setStem(c.capitalized)
     }
 
     func setFixtureCategory(_ c: String) {
@@ -164,9 +155,13 @@ final class ARCaptureModel: ObservableObject {
         rec.settings = settings
         switch kind {
         case .object:
-            object.lockBox()
+            // a plain LiDAR scan; the object is extracted later. Remember where it was aimed as a hint.
+            let t = typedName.trimmingCharacters(in: .whitespaces)
+            if !t.isEmpty { namer.setName(t) }
+            object.setCategory(t.isEmpty ? "object" : t.lowercased())
+            if let c = screenCentre { object.markSeed(rec.view, at: c) }
         case .material:
-            let t = materialName.trimmingCharacters(in: .whitespaces)
+            let t = typedName.trimmingCharacters(in: .whitespaces)
             if !t.isEmpty { namer.setName(t) }
             material.label = namer.name
             rec.materialTorch = material.useTorch
@@ -191,9 +186,9 @@ final class ARCaptureModel: ObservableObject {
         take.checkingQuality = gradesQuality
         saved = take
         switch kind {
-        case .object: object.reset()
+        case .object: object.reset(); typedName = ""
         case .fixture: fixture.reset()
-        case .material: material.reset(); materialName = ""
+        case .material: material.reset(); typedName = ""
         default: break
         }
         namer.advance()
@@ -330,7 +325,7 @@ struct ARCaptureContent: View {
     private var showCrosshair: Bool {
         guard idle, m.saved == nil else { return false }
         switch kind {
-        case .object: return object.seed == nil
+        case .object: return true
         case .fixture: return rec.reloc != .relocalizing
         case .material: return material.origin == nil
         default: return false
@@ -373,10 +368,12 @@ struct ARCaptureContent: View {
         } else if let s = m.saved, idle {
             SavedCard(take: s, anotherTitle: anotherTitle, onAnother: { m.another() }, onDone: onClose, onRetake: { m.retake() }) {
                 if kind == .object {
+                    Text("Small or detailed object? Object Capture handles those much better than LiDAR.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button {
                         onDetailedScan(s.folder, s.name)
                     } label: {
-                        Label("Add fine detail (Object Capture, ~2 min, optional)", systemImage: "camera.viewfinder")
+                        Label("Add fine detail (Object Capture, ~2 min)", systemImage: "camera.viewfinder")
                             .font(.callout.weight(.semibold))
                     }
                     .disabled(!DetailedScanModel.isSupported)
@@ -469,34 +466,18 @@ struct ARCaptureContent: View {
     @ViewBuilder private var objectPanel: some View {
         Card {
             if recording {
-                GuideText(step: "3 of 3", title: "Walk all the way around it",
-                          detail: "Slowly, at arm's length, then once more from lower down. The cyan surface is what's captured so far.")
-                HStack {
-                    if let d = object.dimsText { Text(d).font(.headline.monospacedDigit()) }
-                    Spacer()
-                    if object.meshTriangles > 0 {
-                        Text("\(object.meshTriangles) triangles").font(.caption.monospacedDigit()).foregroundStyle(.cyan)
-                    }
-                }
+                GuideText(step: "2 of 2", title: "Walk all the way around it",
+                          detail: "Slowly, close enough that it fills a good part of the screen. Then once more from lower down. The coloured mesh shows what's been captured.")
                 SpeedBar(ang: rec.hud.angSpeed, lin: rec.hud.linSpeed)
-                BigButton(title: "Finish & save \(namer.name)", systemImage: "checkmark", color: .green) { m.save() }
-            } else if object.seed == nil {
-                GuideText(step: "1 of 3", title: "What are you scanning?", detail: "")
-                ChoiceChips(items: ObjectTool.categories, selection: object.category) { m.setObjectCategory($0) }
-                Text("Aim the + at it and press Select (or tap it on screen).").font(.callout)
-                BigButton(title: "Select", systemImage: "scope") { m.selectObjectAtCentre() }
-            } else if object.box == nil {
-                GuideText(step: "2 of 3", title: "Finding the \(object.category)…",
-                          detail: "Move the phone a little so the LiDAR sees all of it.")
-                SmallButton(title: "Start over", systemImage: "arrow.counterclockwise") { object.reset() }
+                BigButton(title: "Finish & save", systemImage: "checkmark", color: .green) { m.save() }
             } else {
-                GuideText(step: "2 of 3", title: "Does the yellow box fit it?",
-                          detail: "Only what's inside the box is saved. Use + and − to fix it, then start.")
-                BoxAdjuster(object: object, view: rec.view)
-                HStack(spacing: 8) {
-                    SmallButton(title: "Start over", systemImage: "arrow.counterclockwise") { object.reset() }
-                    BigButton(title: "Start scan", systemImage: "record.circle", color: .red, enabled: !startBlocked) { m.start() }
-                }
+                GuideText(step: "1 of 2", title: "What is it?", detail: "")
+                TextField("e.g. Desk lamp", text: $m.typedName)
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.done)
+                Text("Aim the + at it, then press Start and walk around it. The object is cut out of the scan later.")
+                    .font(.callout)
+                BigButton(title: "Start scan", systemImage: "record.circle", color: .red, enabled: !startBlocked) { m.start() }
             }
         }
     }
@@ -577,7 +558,7 @@ struct ARCaptureContent: View {
                           systemImage: "checkmark", color: enough ? .green : .gray) { m.save() }
             } else if material.origin == nil {
                 GuideText(step: "1 of 3", title: "What material is it?", detail: "")
-                TextField("e.g. Oak floor", text: $m.materialName)
+                TextField("e.g. Oak floor", text: $m.typedName)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.done)
                 DisclosureGroup("Options", isExpanded: $materialOptions) { materialOptionsView }
@@ -629,46 +610,6 @@ struct ARCaptureContent: View {
             Image(systemName: "\(n).circle.fill").foregroundStyle(.blue)
             Text(t).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
-    }
-}
-
-/// + / − controls for the object box (2 cm steps, 5° turns).
-struct BoxAdjuster: View {
-    @ObservedObject var object: ObjectTool
-    let view: ARSCNView?
-
-    var body: some View {
-        if let b = object.box {
-            VStack(spacing: 6) {
-                row("Width", b.size[0], axis: 0)
-                row("Depth", b.size[2], axis: 2)
-                row("Height", b.size[1], axis: 1)
-                HStack {
-                    Text("Turn").font(.callout)
-                    Spacer()
-                    step("arrow.counterclockwise") { object.rotate(by: 5 * .pi / 180, view: view) }
-                    step("arrow.clockwise") { object.rotate(by: -5 * .pi / 180, view: view) }
-                }
-            }
-        }
-    }
-
-    private func row(_ label: String, _ v: Double, axis: Int) -> some View {
-        HStack {
-            Text(label).font(.callout)
-            Spacer()
-            step("minus") { object.nudge(axis: axis, by: -0.02, view: view) }
-            Text(String(format: "%.0f cm", v * 100)).font(.callout.monospacedDigit()).frame(width: 64)
-            step("plus") { object.nudge(axis: axis, by: 0.02, view: view) }
-        }
-    }
-
-    private func step(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.body.bold()).frame(width: 40, height: 32)
-                .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
-        }
-        .foregroundStyle(.white)
     }
 }
 

@@ -103,6 +103,7 @@ final class ObjectTool: ObservableObject {
     private var lockedSeed: SIMD3<Float>?
     private var lockedCategory = "table"
     private var lockedFlag = false
+    private var lockedExtractLater = false
     static let radius = 1.5
 
     static let categories = ["table", "desk", "chair", "sofa", "bed", "shelf", "cabinet", "dresser", "lamp",
@@ -113,7 +114,7 @@ final class ObjectTool: ObservableObject {
     func reset() {
         generation += 1
         seed = nil; box = nil; meshTriangles = 0; locked = false
-        lock.lock(); lockedSeed = nil; lockedBox = nil; lockedFlag = false; lock.unlock()
+        lock.lock(); lockedSeed = nil; lockedBox = nil; lockedFlag = false; lockedExtractLater = false; lock.unlock()
         node.childNodes.forEach { $0.removeFromParentNode() }
     }
 
@@ -187,6 +188,19 @@ final class ObjectTool: ObservableObject {
         n.simdPosition = SIMD3<Float>(Float(b.center[0]), Float(b.center[1]), Float(b.center[2]))
         n.simdEulerAngles = SIMD3<Float>(0, Float(b.yaw), 0)     // right-handed about +Y, as in FORMAT.md
         node.addChildNode(n)
+    }
+
+    /// Scan-only mode: remember the aimed-at point (a hint for extracting the object later) without
+    /// fitting a box on the phone. finish() then writes box null and leaves extraction to the PC.
+    @discardableResult
+    func markSeed(_ view: ARSCNView?, at p: CGPoint) -> Bool {
+        generation += 1
+        box = nil; locked = false; meshTriangles = 0
+        node.childNodes.forEach { $0.removeFromParentNode() }
+        let h = SceneTap.hit(view, at: p)
+        seed = h?.point
+        lock.lock(); lockedSeed = h?.point; lockedBox = nil; lockedFlag = false; lockedExtractLater = true; lock.unlock()
+        return h != nil
     }
 
     /// Freezes the current box: it is what gets saved.
@@ -284,10 +298,21 @@ final class ObjectTool: ObservableObject {
     /// Recorder queue: object.json right away (box from the last live fit, refined once if cheap); the
     /// object's mesh files are cut and exported afterwards in the background so the save never waits on them.
     func finish(folder: URL, anchors: [ARMeshAnchor]) {
-        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; let userBox = lockedFlag; lock.unlock()
+        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; let userBox = lockedFlag
+        let later = lockedExtractLater; lock.unlock()
         let t0 = Date()
-        var o: [String: Any] = ["category": cat, "fit_source": userBox ? "user-confirmed" : "scene-mesh", "fitted_at": Naming.iso(Date())]
+        var o: [String: Any] = ["category": cat, "fit_source": later ? "none" : userBox ? "user-confirmed" : "scene-mesh",
+                                "fitted_at": Naming.iso(Date())]
         o["seed"] = seed.map(SceneTap.vec) ?? NSNull()
+        if later {
+            // plain scan: the object is cut out of mesh/mesh.ply (and the stream) later, around the seed
+            o["box"] = NSNull()
+            o["extract"] = "later"
+            o["note"] = "scan only: extract the object from the room scan around the seed"
+            SceneTap.writeJSON(o, to: folder.appendingPathComponent("object.json"))
+            Diagnostics.log("object finish: scan only, seed \(seed == nil ? "none" : "set")")
+            return
+        }
         if !userBox, let seed, !anchors.isEmpty {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
             if let b = BoxFitter.fit(points: MeshSampler.points(anchors, center: s, radius: Self.radius), seed: s, radius: Self.radius) { box = b }

@@ -223,8 +223,10 @@ initial guess, not ground truth: the PC refines the anchor's poses (≈ cm) and 
 ```json
 { "category": "table", "seed": [x,y,z],                 // tap point (project frame, metres)
   "box": { "center": [x,y,z], "size": [w,h,d], "yaw": rad, "supportY": y, "points": n } | null,
-  "fit_source": "user-confirmed" | "scene-mesh", "fitted_at": "...",   // user-confirmed: the box the user
-                                                                       // approved/adjusted before scanning, saved as-is
+  "fit_source": "none" | "user-confirmed" | "scene-mesh", "fitted_at": "...",
+  "extract": "later",          // app ≥ build 125: object scans are plain LiDAR scans; box is null and the
+                               // object is extracted later from mesh/mesh.ply + the stream around "seed"
+                               // (the point under the crosshair when Start was pressed; may be null)
   "scan": { "triangles": n, "vertices": n, "triangles_in": n, "support_dropped": n,
             "frame": "object CAD frame (Z up), millimetres", "files": ["object/scan_mm.ply", ...] } }
 ```

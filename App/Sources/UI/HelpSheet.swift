@@ -60,10 +60,11 @@ struct HelpSheet: View {
                     "When every wall has an outline, press Finish & save room. About 1–3 minutes.",
                     "Scan the room first in a project: everything else you capture lines up to it."]
         case .object:
-            return ["Pick what it is (table, chair…), aim the + at it and press Select.",
-                    "A yellow box appears around it. Fix it with + and − if it's too big or small. Only what's inside is saved.",
-                    "Press Start scan and walk all the way around it, then once more lower down.",
-                    "Press Finish & save. Optionally add fine detail with Object Capture afterwards."]
+            return ["Type what it is (or leave it blank for \"Object 1\", \"Object 2\"…).",
+                    "Aim the + at it and press Start scan. That point is remembered to find the object later.",
+                    "Walk all the way around it, close enough that it fills a good part of the screen, then once more lower down.",
+                    "Press Finish & save. The object is cut out of the scan later on the PC.",
+                    "Small or detailed things: also use Add fine detail (Object Capture) afterwards."]
         case .fixture:
             return ["Fixtures are small things fixed to a wall or ceiling: vents, outlets, switches, lights, smoke detectors.",
                     "Pick the type, aim the + at the middle of one and press Place.",
@@ -97,9 +98,8 @@ struct HelpSheet: View {
             l.append(Item(icon: "map", color: .yellow, text: "Map (top right): the room from above; the yellow arrow is you"))
             l.append(Item(icon: "circle.fill", color: .red, text: "Red dots: seen from too few angles; green dots: well covered"))
         case .object:
-            l.append(Item(icon: "plus", color: .yellow, text: "Yellow +: aim it at the object"))
-            l.append(Item(icon: "cube", color: .yellow, text: "Yellow box: what will be saved"))
-            l.append(Item(icon: "cube.fill", color: .cyan, text: "Cyan surface: the object's shape captured so far"))
+            l.append(Item(icon: "plus", color: .yellow, text: "Yellow +: aim it at the object when you press Start"))
+            l.append(Item(icon: "square.grid.3x3", color: .blue, text: "Coloured mesh: what the LiDAR has captured so far"))
         case .fixture:
             l.append(Item(icon: "plus", color: .yellow, text: "Yellow +: aim it at the fixture"))
             l.append(Item(icon: "circle.fill", color: .teal, text: "Teal dot: where the fixture was placed"))
