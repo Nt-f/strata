@@ -281,3 +281,16 @@ faces along its local +z.
 
 `ingest.py` also accepts the previous app's zips (`images/`, `depth/*.png`,
 `sparse/0` with ARKit poses in COLMAP binary).
+
+## On-device outputs
+
+Everything the phone computes after a take lives inside the capture/asset folder and can be
+regenerated (delete it and run the job again). The PC pipeline ignores all of it unless noted.
+
+| path | written by | contents |
+|---|---|---|
+| `quality.json` | asset screen / post-take card | `QualityReport` (StrataCore `Quality.swift`): frames, duration, fps, tracking/depth/fast fractions, path length, pose jumps, gaps, median lux, exposure range, `grade` A–D/F, `score`, `issues[{severity 0-2, text}]` |
+| `object/scan_mm.ply`, `scan_mm.stl`, `scan.obj`, `scan.usdz` | object scan finish | the object's own LiDAR mesh (see `object.json` → `scan`) |
+| `object/model_oc.usdz`, `model_oc.json` | Object Capture job | textured photogrammetry model from `stills/` (reduced detail, Object Capture's own frame, metric when the stills carry LiDAR depth) |
+| `ondevice/material/{albedo,roughness,normal}.png`, `preview.json` | material preview job | 512² quick fit of the sample square: median albedo (sRGB), highlight-ratio roughness, luminance-gradient normal (OpenGL convention, +Y up). Preview only; `material.py` is the real fit |
+| `ondevice/splat/preview.ply` | splat preview job | standard 3DGS binary PLY (x y z nx ny nz f_dc_0-2 opacity scale_0-2 rot_0-3; SH degree 0), ARKit world metres: LiDAR depth of ~240 tracked frames fused in a 1.2 cm voxel hash with video colour. Unoptimised; usable as a dense initialisation |

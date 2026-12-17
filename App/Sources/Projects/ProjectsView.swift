@@ -81,6 +81,7 @@ struct ProjectDetailView: View {
 
     var body: some View {
         List {
+            Section { ProjectChecklist(manifest: manifest) { capture = CaptureRequest(kind: $0) } } header: { Text("Progress") }
             Section {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
                     ForEach(order, id: \.self) { k in
@@ -106,7 +107,11 @@ struct ProjectDetailView: View {
                 let list = (manifest?.assets ?? []).filter { $0.kind == k }
                 if !list.isEmpty {
                     Section(k.title + "s") {
-                        ForEach(list, id: \.id) { a in row(a) }
+                        ForEach(list, id: \.id) { a in
+                            NavigationLink {
+                                AssetDetailView(folder: project.url.appendingPathComponent("assets").appendingPathComponent(a.id), name: a.name, kind: a.kind)
+                            } label: { row(a) }
+                        }
                             .onDelete { idx in
                                 idx.map { list[$0].id }.forEach { store.deleteAsset(project, id: $0) }
                                 reload()
@@ -203,5 +208,51 @@ struct ProjectDetailView: View {
     private func reload() {
         manifest = store.reconcile(project)
         store.refresh()
+    }
+}
+
+/// Where the project stands and what to capture next (room → objects → fixtures → materials → photos).
+struct ProjectChecklist: View {
+    let manifest: ProjectManifest?
+    let capture: (AssetKind) -> Void
+
+    private func count(_ k: AssetKind) -> Int { manifest?.assets.filter { $0.kind == k }.count ?? 0 }
+    private var unaligned: Int { manifest?.assets.filter { $0.kind.isPosed && !$0.relocalized && $0.id != manifest?.anchor }.count ?? 0 }
+
+    private var steps: [(AssetKind, String, Bool)] {
+        [(.room, manifest?.anchor != nil ? "Room scanned (project frame set)" : "Scan the room (RoomPlan + LiDAR)", manifest?.anchor != nil),
+         (.object, count(.object) == 0 ? "Scan the main objects (aim for each piece of furniture)" : "\(count(.object)) object\(count(.object) == 1 ? "" : "s") scanned", count(.object) >= 3),
+         (.fixture, count(.fixture) == 0 ? "Mark fixtures: vents, outlets, switches, detectors" : "\(count(.fixture)) fixtures marked", count(.fixture) >= 3),
+         (.material, count(.material) == 0 ? "Sample each material (floor, walls, wood)" : "\(count(.material)) material sample\(count(.material) == 1 ? "" : "s")", count(.material) >= 2),
+         (.photos, count(.photos) == 0 ? "Placement / reference photos" : "\(count(.photos)) photo sets", count(.photos) >= 1)]
+    }
+
+    var body: some View {
+        let s = steps
+        let done = s.filter(\.2).count
+        let nextIdx = s.firstIndex { !$0.2 }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                ProgressView(value: Double(done), total: Double(s.count)).tint(done == s.count ? .green : .blue)
+                Text("\(done)/\(s.count)").font(.caption.monospacedDigit())
+            }
+            ForEach(Array(s.enumerated()), id: \.offset) { i, st in
+                let isNext = i == nextIdx
+                Button { capture(st.0) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: st.2 ? "checkmark.circle.fill" : isNext ? "arrow.right.circle.fill" : "circle")
+                            .foregroundStyle(st.2 ? .green : isNext ? .blue : .secondary)
+                        Text(st.1).font(.callout).foregroundStyle(st.2 ? .secondary : .primary)
+                        Spacer()
+                        if isNext { Text("Next").font(.caption.bold()).foregroundStyle(.blue) }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if unaligned > 0 {
+                Label("\(unaligned) asset\(unaligned == 1 ? "" : "s") not aligned to the room: the PC will try to register them", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
     }
 }

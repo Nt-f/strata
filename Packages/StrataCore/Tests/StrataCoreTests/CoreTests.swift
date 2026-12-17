@@ -298,4 +298,89 @@ final class CoreTests: XCTestCase {
             try enc.encode(box).write(to: dir.appendingPathComponent("objmesh_box.json"))
         }
     }
+
+    func testQualityReport() throws {
+        func frames(_ n: Int, fast: Bool = false, limited: Int = 0, jumpAt: Int? = nil, depth: Bool = true) -> Data {
+            var s = ""
+            for i in 0..<n {
+                var x = Double(i) * 0.01
+                if let j = jumpAt, i >= j { x += 0.5 }
+                let track = i < limited ? "limited:excessiveMotion" : "normal"
+                s += "{\"i\":\(i),\"t\":\(Double(i) / 30),\"pose\":[1,0,0,\(x),0,1,0,0,0,0,1,0,0,0,0,1],\"track\":\"\(track)\",\"d\":\(depth),\"ang\":\(fast ? 1.0 : 0.2),\"lin\":0.3,\"lux\":300}\n"
+            }
+            return Data(s.utf8)
+        }
+        let good = QualityReport.from(framesJSONL: frames(900))
+        XCTAssertEqual(good.grade, "A")
+        XCTAssertEqual(good.fps, 30, accuracy: 0.01)
+        XCTAssertEqual(good.pathLength, 8.99, accuracy: 0.01)
+        let bad = QualityReport.from(framesJSONL: frames(900, fast: true, limited: 400, jumpAt: 500, depth: false))
+        XCTAssertEqual(bad.poseJumps, 1)
+        XCTAssertEqual(bad.grade, "D")
+        XCTAssertTrue(bad.issues.contains { $0.text.contains("excessiveMotion") })
+        XCTAssertEqual(QualityReport.from(framesJSONL: Data()).grade, "F")
+    }
+
+    /// Material preview: projection/rectification geometry, bins, frame selection, map fit.
+    func testMaterialPreview() throws {
+        let plane = MaterialPreview.Plane(origin: Vec3(0, 0, 0), normal: Vec3(0, 1, 0), u: Vec3(1, 0, 0), size: 0.6)
+        // camera 1 m above the floor looking straight down (camera −Z = world −Y): R columns = cam axes
+        // cam x = world x, cam y = world −z, cam z = world +y
+        let pose: [Double] = [1, 0, 0, 0,  0, 0, 1, 1,  0, -1, 0, 0,  0, 0, 0, 1]
+        let K = [1000.0, 1000, 960, 720]
+        let c = MaterialPreview.imageCorners(plane, pose: pose, K: K, w: 1920, h: 1440)
+        XCTAssertNotNil(c)
+        // top-left corner = −u +v; v = n × u = (0,1,0)×(1,0,0) = (0,0,−1) → world (−0.3, 0, −0.3), i.e. image up-left
+        XCTAssertEqual(c![0].x, 660, accuracy: 1e-6); XCTAssertEqual(c![0].y, 420, accuracy: 1e-6)
+        XCTAssertEqual(c![2].x, 1260, accuracy: 1e-6); XCTAssertEqual(c![2].y, 1020, accuracy: 1e-6)
+        XCTAssertEqual(MaterialPreview.bin(plane, camera: Vec3(0, 1, 0)), 0)
+        XCTAssertEqual(MaterialPreview.bin(plane, camera: Vec3(0.7, 0.7, -0.01)), 1)      // az ≈ +1° (v = n×u = −z), tilt 45°
+        XCTAssertNil(MaterialPreview.bin(plane, camera: Vec3(1, 0.1, 0)))                 // too oblique
+        let cands = (0..<100).map { MaterialPreview.Candidate(index: $0, bin: $0 % 3, sharpness: Double($0 % 7)) }
+        let sel = MaterialPreview.select(cands, perBin: 4)
+        XCTAssertEqual(sel.count, 12)
+        XCTAssertEqual(Set(sel.map { $0 % 3 }).count, 3)
+        // fit: 9 views of a checker, one with a highlight in a corner; albedo must ignore it
+        let n = 32
+        var views: [[Float]] = []
+        for k in 0..<9 {
+            var v = [Float](repeating: 0, count: n * n * 3)
+            for y in 0..<n { for x in 0..<n {
+                let a: Float = ((x / 8 + y / 8) % 2 == 0) ? 0.2 : 0.6
+                let hl: Float = (k == 0 && x < 8 && y < 8) ? 0.9 : 0
+                for ch in 0..<3 { v[3 * (y * n + x) + ch] = a + hl }
+            } }
+            views.append(v)
+        }
+        let m = try XCTUnwrap(MaterialPreview.fit(views: views, n: n))
+        XCTAssertEqual(m.albedo[0], 0.2, accuracy: 0.01)
+        XCTAssertEqual(m.albedo[3 * (0 * n + 8)], 0.6, accuracy: 0.01)
+        XCTAssertEqual(m.roughness[5 * n + 20], 0.9, accuracy: 0.01)        // matte texel
+        // normal flat inside a checker cell, tilted at an edge
+        XCTAssertEqual(m.normal[3 * (4 * n + 4) + 2], 1.0, accuracy: 0.01)
+        XCTAssertLessThan(m.normal[3 * (4 * n + 8) + 2], 0.99)
+    }
+
+    /// Splat fusion: a floor seen from two poses lands at y = 0 with the right colour; PLY layout.
+    func testSplatFusion() throws {
+        var f = SplatFusion(voxel: 0.05)
+        let w = 64, h = 48, W = 640, H = 480
+        let K = [500.0, 500, 320, 240]
+        for k in 0..<3 {
+            let x = Double(k) * 0.05
+            let pose: [Double] = [1, 0, 0, x,  0, 0, 1, 1.5,  0, -1, 0, 0,  0, 0, 0, 1]   // looking straight down from 1.5 m
+            f.add(depth: [Float](repeating: 1.5, count: w * h), conf: nil, w: w, h: h, K: K, W: W, H: H, pose: pose, stride: 1) { _, _ in (0.8, 0.4, 0.1) }
+        }
+        let g = f.gaussians(minFrames: 2)
+        XCTAssertGreaterThan(g.count, 100)
+        for s in g { XCTAssertEqual(s.p.y, 0, accuracy: 1e-9); XCTAssertEqual(s.rgb.0, 0.8, accuracy: 1e-6) }
+        let ply = SplatFusion.ply(g)
+        let header = String(decoding: ply.prefix(600), as: UTF8.self)
+        XCTAssertTrue(header.contains("element vertex \(g.count)"))
+        let hdrLen = ply.range(of: Data("end_header\n".utf8))!.upperBound
+        XCTAssertEqual(ply.count - hdrLen, g.count * 17 * 4)
+        if let out = ProcessInfo.processInfo.environment["STRATA_TEST_OUT"] {
+            try ply.write(to: URL(fileURLWithPath: out).appendingPathComponent("splat_preview.ply"))
+        }
+    }
 }

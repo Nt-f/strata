@@ -95,6 +95,8 @@ struct ProjectARView: View {
     @State private var anchorName: String?
     @State private var customCategory = ""
     @State private var lastSaved: String?
+    @State private var takeReport: QualityReport?
+    @State private var lastFolder: URL?
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     init(project: ProjectItem, kind: AssetKind, namer: AssetNamer) {
@@ -139,6 +141,26 @@ struct ProjectARView: View {
                     Text(m).font(.footnote).padding(8).background(.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                         .onTapGesture { rec.clearMessage() }
                 }
+                if let r = takeReport, rec.state == .idle {
+                    VStack(alignment: .leading, spacing: 6) {
+                        QualityCard(report: r)
+                        HStack {
+                            if r.grade == "C" || r.grade == "D" || r.grade == "F", let f = lastFolder {
+                                Button("Delete & retake", role: .destructive) {
+                                    if let a = CaptureStore.shared.asset(for: f) { ProjectStore.shared.deleteAsset(project, id: a.id) }
+                                    withAnimation { takeReport = nil }
+                                    lastSaved = nil
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                            Spacer()
+                            Button("Keep") { withAnimation { takeReport = nil } }.buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 toolPanel
                 bottomBar
             }
@@ -173,6 +195,13 @@ struct ProjectARView: View {
         }
         rec.onFinished = { folder in
             lastSaved = CaptureStore.shared.asset(for: folder)?.name ?? folder.lastPathComponent
+            lastFolder = folder
+            if rec.profile.recordsStream {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let r = QualityStore.report(for: folder)
+                    DispatchQueue.main.async { withAnimation { takeReport = r } }
+                }
+            }
             if kind == .fixture { fixture.reset() }
             namer.advance()
             if kind == .fixture { namer.name = ProjectStore.shared.nextName(in: project, stem: fixture.category.capitalized) }

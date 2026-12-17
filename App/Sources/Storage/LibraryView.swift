@@ -65,6 +65,11 @@ struct CaptureDetail: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink {
+                    AssetDetailView(folder: item.url, name: item.name, kind: (item.meta["profile"] as? String).flatMap(AssetKind.init(rawValue:)) ?? .room)
+                } label: { Label("3D view, quality & on-phone processing", systemImage: "cube.transparent") }
+            }
             Section("Summary") {
                 ForEach(Array(summary.enumerated()), id: \.offset) { _, kv in
                     HStack { Text(kv.0); Spacer(); Text(kv.1).foregroundStyle(.secondary).monospacedDigit() }
