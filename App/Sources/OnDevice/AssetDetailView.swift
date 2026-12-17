@@ -12,6 +12,7 @@ struct AssetDetailView: View {
     @State private var quick: URL?
     @State private var info: [String] = []
     @State private var share: URL?
+    @State private var detailed = false
 
     var body: some View {
         List {
@@ -39,6 +40,14 @@ struct AssetDetailView: View {
             }
             Section("Process on this phone") {
                 if kind == .object {
+                    Button { detailed = true } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Detailed scan (guided)", systemImage: "camera.viewfinder").font(.headline)
+                            Text("Apple Object Capture: walk around the object while the phone takes photos, then a detailed textured model is built here. The LiDAR mesh alone is too coarse for fine detail.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!DetailedScanModel.isSupported)
                     Button {
                         ObjectCaptureJob.start(folder: folder, name: name)
                     } label: {
@@ -72,6 +81,9 @@ struct AssetDetailView: View {
             }
         }
         .navigationTitle(name)
+        .fullScreenCover(isPresented: $detailed) {
+            DetailedScanScreen(folder: folder, name: name) { detailed = false }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: load)
         .onChange(of: jobs.jobs) { _, _ in load() }

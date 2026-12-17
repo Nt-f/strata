@@ -50,6 +50,7 @@ struct ProjectCaptureView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var settings: SettingsStore
     @StateObject private var namer: AssetNamer
+    @State private var detailed: (folder: URL, name: String)?
 
     init(project: ProjectItem, kind: AssetKind) {
         self.project = project
@@ -63,13 +64,20 @@ struct ProjectCaptureView: View {
                 switch kind {
                 case .reference: ProCaptureView()
                 case .rig: RigCaptureView()
-                default: ProjectARView(project: project, kind: kind, namer: namer)
+                default:
+                    if let d = detailed {
+                        DetailedScanScreen(folder: d.folder, name: d.name) { detailed = nil }
+                    } else {
+                        ProjectARView(project: project, kind: kind, namer: namer) { f, n in detailed = (f, n) }
+                    }
                 }
             }
+            if detailed == nil {
             Button { dismiss() } label: {
                 Image(systemName: "xmark.circle.fill").font(.title).symbolRenderingMode(.hierarchical)
             }
             .padding(.leading, 14).padding(.top, 4)
+            }
         }
         .background(Color.black)
         .onAppear { namer.install() }
@@ -86,6 +94,7 @@ struct ProjectARView: View {
     let project: ProjectItem
     let kind: AssetKind
     @ObservedObject var namer: AssetNamer
+    var onDetailedScan: (URL, String) -> Void = { _, _ in }
     @EnvironmentObject var settings: SettingsStore
     @StateObject private var rec = ARRecorder()
     @StateObject private var object = ObjectTool()
@@ -97,12 +106,15 @@ struct ProjectARView: View {
     @State private var lastSaved: String?
     @State private var takeReport: QualityReport?
     @State private var lastFolder: URL?
+    @State private var toast: (text: String, ok: Bool)?
+    @State private var savedObject: (folder: URL, name: String)?
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    init(project: ProjectItem, kind: AssetKind, namer: AssetNamer) {
+    init(project: ProjectItem, kind: AssetKind, namer: AssetNamer, onDetailedScan: @escaping (URL, String) -> Void = { _, _ in }) {
         self.project = project
         self.kind = kind
         self.namer = namer
+        self.onDetailedScan = onDetailedScan
     }
 
     private var profile: ARProfile {
@@ -128,10 +140,17 @@ struct ProjectARView: View {
             VStack(spacing: 8) {
                 topBar
                 HStack(alignment: .top) {
-                    FlowChips(items: chips)
+                    StatusStrip(items: chips)
+                    Spacer(minLength: 0)
                     ARSideHUD(rec: rec, overlay: overlay, legendKind: kind.rawValue)
                 }
                 relocBanner
+                if let t = toast {
+                    Label(t.text, systemImage: t.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.headline).padding(.horizontal, 14).padding(.vertical, 10)
+                        .background((t.ok ? Color.green : Color.red).opacity(0.9), in: Capsule())
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 Spacer()
                 if rec.state == .finishing {
                     HStack(spacing: 8) { ProgressView().tint(.white); Text(rec.hud.saving ?? "Saving…").font(.callout.bold()) }
@@ -194,8 +213,14 @@ struct ProjectARView: View {
             }
         }
         rec.onFinished = { folder in
-            lastSaved = CaptureStore.shared.asset(for: folder)?.name ?? folder.lastPathComponent
+            let saved = CaptureStore.shared.asset(for: folder)?.name ?? folder.lastPathComponent
+            lastSaved = saved
             lastFolder = folder
+            showToast(rec.hud.message == nil ? "Saved \(saved)" : "Saved \(saved), with problems (see below)", ok: rec.hud.message == nil)
+            if kind == .object {
+                savedObject = (folder, saved)
+                object.reset()
+            }
             if rec.profile.recordsStream {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let r = QualityStore.report(for: folder)
@@ -217,6 +242,19 @@ struct ProjectARView: View {
         }
     }
 
+    private func showToast(_ text: String, ok: Bool) {
+        withAnimation { toast = (text, ok) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { withAnimation { if toast?.text == text { toast = nil } } }
+    }
+
+    /// Why record can't start right now, in words (nil when it can).
+    private var blockedReason: String? {
+        guard rec.state == .idle else { return nil }
+        if rec.reloc == .relocalizing { return "Still aligning with the room scan: point at an area you scanned, or tap Record without aligning." }
+        if kind == .material && material.origin == nil { return "First tap the material sample on screen." }
+        return nil
+    }
+
     private func onTick() {
         if let root = rec.view?.scene.rootNode {
             for n in [object.node, fixture.node, material.node] where n.parent == nil { root.addChildNode(n) }
@@ -231,7 +269,7 @@ struct ProjectARView: View {
 
     private func tapped(_ p: CGPoint) {
         switch kind {
-        case .object: object.tap(rec.view, at: p)
+        case .object: if rec.state == .idle { savedObject = nil; object.tap(rec.view, at: p) }
         case .material: if rec.state == .idle { material.tap(rec.view, at: p) }
         case .fixture:
             // after placing, taps mark the two edges for the size
@@ -265,21 +303,21 @@ struct ProjectARView: View {
     private var chips: [Chip] {
         var c: [Chip] = []
         let h = rec.hud
-        c.append(Chip(text: h.trackingOK ? "Tracking" : h.tracking.replacingOccurrences(of: "limited:", with: ""), color: h.trackingOK ? .green : .orange))
-        c.append(Chip(text: h.depthLive ? "LiDAR" : "No depth", color: h.depthLive ? .green : .red))
+        c.append(Chip(text: h.trackingOK ? "Tracking" : StatusStrip.words(h.tracking), color: h.trackingOK ? .green : .orange))
+        c.append(Chip(text: h.depthLive ? "LiDAR" : "LiDAR not working", color: h.depthLive ? .green : .red))
         switch rec.reloc {
         case .aligned: c.append(Chip(text: "In room frame", color: .green))
         case .skipped: c.append(Chip(text: "Own frame (not aligned)", color: .orange))
         case .relocalizing: c.append(Chip(text: "Aligning…", color: .yellow))
         case .none: if kind != .room { c.append(Chip(text: "No room anchor yet", color: .gray)) }
         }
-        if h.tooFast { c.append(Chip(text: "Slow down", color: .red)) }
+        if h.tooFast { c.append(Chip(text: "Too fast: slow down", color: .red)) }
         if h.hot { c.append(Chip(text: "Thermal: \(h.thermal)", color: .red)) }
         if let r = h.room { c.append(Chip(text: r, color: .teal)) }
         switch h.mapping {
         case "mapped": c.append(Chip(text: "Map: ready", color: .green))
         case "extending": c.append(Chip(text: "Map: extending", color: .yellow))
-        case "limited", "notAvailable": c.append(Chip(text: "Map: keep moving", color: .orange))
+        case "limited", "notAvailable": c.append(Chip(text: "Map not ready: keep moving", color: .yellow))
         default: break
         }
         if let s = lastSaved, rec.state == .idle { c.append(Chip(text: "Saved \(s)", color: .blue)) }
@@ -304,46 +342,82 @@ struct ProjectARView: View {
         case .object: objectPanel
         case .fixture: fixturePanel
         case .material: materialPanel
-        case .room:
-            if rec.state == .idle { hint("Walk the whole room slowly. RoomPlan runs alongside; this scan becomes the project's frame.") }
+        case .room: roomPanel
         case .photos:
-            if rec.state == .idle { hint("Start, then take placement photos with the shutter. Each is posed in the room frame.") }
+            card {
+                if rec.state == .recording {
+                    GuideText(step: "2 of 2", title: "Take the photos", detail: "Press the shutter (left) for each photo. Each is placed in the room. Press stop when done.")
+                } else {
+                    GuideText(step: "1 of 2", title: "Press record", detail: blockedReason ?? "Then use the shutter for each placement photo.")
+                }
+            }
         default: EmptyView()
         }
     }
 
-    private func hint(_ s: String) -> some View {
-        Text(s).font(.caption).padding(8).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+    private func card<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) { c() }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    @ViewBuilder private var roomPanel: some View {
+        if rec.state == .idle {
+            card { GuideText(step: "1 of 2", title: "Stand in the room and press record",
+                             detail: "This scan becomes the project's frame: everything else lines up to it.") }
+        } else if rec.state == .recording {
+            card {
+                GuideText(step: "2 of 2", title: rec.hud.mapping == "mapped" ? "Looking good: finish the walls" : "Walk along every wall",
+                          detail: "Slowly, phone at chest height. White outlines appear on walls as RoomPlan finds them; doors are orange, windows blue. Stop when every wall is outlined.")
+                HStack(spacing: 6) {
+                    Circle().fill(rec.hud.mapping == "mapped" ? .green : .yellow).frame(width: 10, height: 10)
+                    Text(rec.hud.mapping == "mapped" ? "Map ready: you can stop any time" : "Keep moving: map still building").font(.caption.bold())
+                }
+            }
+        }
     }
 
     private var objectPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            categoryPicker(ObjectTool.categories, selection: object.category) { object.setCategory($0) }
-            if let d = object.dimsText {
-                Text(d).font(.title3.monospacedDigit().bold())
-            } else {
-                if object.seed == nil {
-                    Button {
-                        if let v = rec.view { object.tap(v, at: CGPoint(x: v.bounds.midX, y: v.bounds.midY)) }
-                    } label: { Label("Select the object under +", systemImage: "scope") }
-                    .buttonStyle(.borderedProminent)
-                    Text("Or tap it on screen. Then press record and walk around it.").font(.caption)
-                } else {
-                    HStack {
-                        Text("Scanning… move around the object").font(.callout)
-                        Spacer()
-                        Button("Reselect") { object.reset() }.font(.caption)
+        card {
+            if let s = savedObject, rec.state == .idle {
+                GuideText(step: nil, title: "\(s.name) saved",
+                          detail: "Placement and LiDAR shape are stored. For fine surface detail, do a detailed scan now (Apple Object Capture, about a minute).")
+                HStack {
+                    Button { onDetailedScan(s.folder, s.name) } label: {
+                        Label("Detailed scan", systemImage: "camera.viewfinder").frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(!DetailedScanModel.isSupported)
+                    Button("Next object") { savedObject = nil }.buttonStyle(.bordered).controlSize(.large)
                 }
+            } else if rec.state == .recording {
+                GuideText(step: "3 of 3", title: "Walk all the way around it",
+                          detail: "Arm's length, slowly, then once lower. Cyan = surface scanned so far. Press stop when it's covered.")
+                HStack {
+                    if let d = object.dimsText { Text(d).font(.headline.monospacedDigit()) }
+                    Spacer()
+                    if object.meshTriangles > 0 { Text("\(object.meshTriangles) triangles").font(.caption.monospacedDigit()).foregroundStyle(.cyan) }
+                }
+            } else if object.seed == nil {
+                GuideText(step: "1 of 3", title: "Aim the + at the object", detail: "Pick what it is, then tap Select (or tap the object on screen).")
+                categoryPicker(ObjectTool.categories, selection: object.category) { object.setCategory($0) }
+                Button {
+                    if let v = rec.view { object.tap(v, at: CGPoint(x: v.bounds.midX, y: v.bounds.midY)) }
+                    if object.seed == nil { rec.hud_message("Nothing under the + : move closer or aim at the object itself") }
+                } label: { Label("Select", systemImage: "scope").frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            } else {
+                GuideText(step: "2 of 3", title: object.box == nil ? "Finding the object…" : "Yellow box = what gets saved",
+                          detail: object.box == nil ? "Move a little so the LiDAR sees it." : "If the box is wrong, Reselect. Otherwise press record.")
+                HStack {
+                    if let d = object.dimsText { Text(d).font(.headline.monospacedDigit()) }
+                    Spacer()
+                    Button("Reselect") { object.reset() }.buttonStyle(.bordered)
+                }
+                categoryPicker(ObjectTool.categories, selection: object.category) { object.setCategory($0) }
             }
-            if object.meshTriangles > 0 {
-                Text("Mesh: \(object.meshTriangles) triangles (cyan)").font(.caption.monospacedDigit()).foregroundStyle(.cyan)
-            }
-            Text("Orbit the object once at arm's length, then a lower pass. The cyan mesh fills in as you go; it is saved as the object's own mesh.")
-                .font(.caption2).foregroundStyle(.secondary)
         }
-        .padding(10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var fixturePanel: some View {
@@ -469,20 +543,21 @@ struct ProjectARView: View {
     private var bottomBar: some View {
         VStack(spacing: 8) {
             if rec.state == .recording && profile.recordsStream {
-                HStack(spacing: 14) {
-                    stat("\(rec.hud.frames)", "frames")
-                    stat("\(rec.hud.depthFrames)", "depth")
-                    stat("\(rec.hud.stills)", "stills")
-                    stat(String(format: "%.0f", rec.hud.fps), "fps")
+                HStack(spacing: 10) {
+                    Text("Speed").font(.caption2.bold()).foregroundStyle(.secondary)
+                    SpeedBar(ang: rec.hud.angSpeed, lin: rec.hud.linSpeed)
+                    Text("\(rec.hud.stills) photos").font(.caption.monospacedDigit())
                 }
-                SpeedBar(ang: rec.hud.angSpeed, lin: rec.hud.linSpeed)
             } else if rec.state == .recording {
                 stat("\(rec.hud.stills)", "photos")
             }
             HStack {
                 Button { rec.takeStill() } label: {
-                    Image(systemName: "camera.aperture").font(.title2).frame(width: 54, height: 54)
-                        .background(Circle().stroke(.white.opacity(0.5), lineWidth: 3))
+                    VStack(spacing: 2) {
+                        Image(systemName: "camera.aperture").font(.title2).frame(width: 54, height: 54)
+                            .background(Circle().stroke(.white.opacity(0.5), lineWidth: 3))
+                        Text("Photo").font(.caption2)
+                    }
                 }
                 .disabled(rec.state != .recording)
                 .opacity(rec.state == .recording ? 1 : 0.3)
@@ -500,7 +575,9 @@ struct ProjectARView: View {
                 } else {
                     RecordButton(recording: rec.state == .recording, busy: rec.state == .finishing) {
                         if rec.state == .idle {
-                            guard rec.canStart, kind != .material || material.origin != nil else { return }
+                            if let why = blockedReason { rec.hud_message(why); return }
+                            guard rec.canStart else { return }
+                            savedObject = nil
                             rec.settings = settings.s
                             rec.materialTorch = kind == .material && material.useTorch
                             rec.start(name: namer.name)

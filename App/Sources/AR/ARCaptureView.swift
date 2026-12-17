@@ -132,16 +132,16 @@ struct ARCaptureView: View {
     }
 
     private var chips: some View {
-        FlowChips(items: chipItems)
+        StatusStrip(items: chipItems)
     }
 
     private var chipItems: [Chip] {
         var c: [Chip] = []
         let h = rec.hud
-        c.append(Chip(text: h.trackingOK ? "Tracking" : h.tracking.replacingOccurrences(of: "limited:", with: ""), color: h.trackingOK ? .green : .orange))
-        c.append(Chip(text: h.depthLive ? "LiDAR" : "No depth", color: h.depthLive ? .green : .red))
+        c.append(Chip(text: h.trackingOK ? "Tracking" : StatusStrip.words(h.tracking), color: h.trackingOK ? .green : .orange))
+        c.append(Chip(text: h.depthLive ? "LiDAR" : "LiDAR not working", color: h.depthLive ? .green : .red))
         if h.exposureLocked { c.append(Chip(text: "AE/AWB lock", color: .blue)) }
-        if h.tooFast { c.append(Chip(text: "Slow down", color: .red)) }
+        if h.tooFast { c.append(Chip(text: "Too fast: slow down", color: .red)) }
         if h.lowLight { c.append(Chip(text: "Low light", color: .orange)) }
         if h.hot { c.append(Chip(text: "Thermal: \(h.thermal)", color: .red)) }
         if h.dropped > 0 { c.append(Chip(text: "\(h.dropped) dropped", color: .orange)) }
@@ -150,7 +150,7 @@ struct ARCaptureView: View {
         switch h.mapping {
         case "mapped": c.append(Chip(text: "Map: ready", color: .green))
         case "extending": c.append(Chip(text: "Map: extending", color: .yellow))
-        case "limited", "notAvailable": c.append(Chip(text: "Map: keep moving", color: .orange))
+        case "limited", "notAvailable": c.append(Chip(text: "Map not ready: keep moving", color: .yellow))
         default: break
         }
         return c
@@ -288,5 +288,43 @@ struct HintArrow: View {
         }
         .allowsHitTesting(false)
         .animation(.easeOut(duration: 0.3), value: direction)
+    }
+}
+
+/// Only what needs attention, one per line, in plain words; a single green dot when all is well.
+struct StatusStrip: View {
+    let items: [Chip]
+    private static let fine: [Color] = [.green, .blue, .teal, .gray]
+
+    /// ARKit tracking state → what to do about it.
+    static func words(_ t: String) -> String {
+        let l = t.lowercased()
+        if l.contains("initializing") { return "Starting: move the phone slowly" }
+        if l.contains("excessivemotion") { return "Too fast: slow down" }
+        if l.contains("insufficientfeatures") { return "Not enough detail: aim at textured areas" }
+        if l.contains("relocalizing") { return "Finding its place: point back at where you were" }
+        if l.contains("notavailable") { return "Tracking lost" }
+        return "Tracking limited"
+    }
+    var body: some View {
+        let problems = items.filter { !Self.fine.contains($0.color) }
+        VStack(alignment: .leading, spacing: 4) {
+            if problems.isEmpty {
+                HStack(spacing: 6) {
+                    Circle().fill(.green).frame(width: 10, height: 10)
+                    Text("Ready").font(.caption.bold())
+                }
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.black.opacity(0.45), in: Capsule())
+            } else {
+                ForEach(problems.prefix(3)) { c in
+                    Label(c.text, systemImage: c.color == .red ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                        .font(.callout.bold())
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(c.color.opacity(0.9), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+            }
+        }
     }
 }

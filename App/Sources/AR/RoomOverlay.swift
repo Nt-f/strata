@@ -18,56 +18,190 @@ final class RoomOverlay: ObservableObject {
         "floor": .systemGray, "object": .white,
     ]
 
+    // nodes reused per RoomPlan identifier; geometry rebuilt only when the size changes
+    private var nodes: [UUID: (node: SCNNode, key: String)] = [:]
+    private var pending: CapturedRoom?
+    private var scheduled = false
+    private var lastBuild = Date.distantPast
+    private static var labelCache: [String: UIImage] = [:]
+
     func clear() {
         node.childNodes.forEach { $0.removeFromParentNode() }
+        nodes = [:]; pending = nil
         segments = []; boxes = []
     }
 
+    /// RoomPlan calls this many times a second; the scene is rebuilt at most ~3 times a second.
     func update(_ room: CapturedRoom) {
-        node.childNodes.forEach { $0.removeFromParentNode() }
+        let go = { [self] in
+            pending = room
+            guard !scheduled else { return }
+            scheduled = true
+            let wait = max(0, 0.33 - Date().timeIntervalSince(lastBuild))
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [self] in
+                scheduled = false
+                lastBuild = Date()
+                if let r = pending { pending = nil; build(r) }
+            }
+        }
+        if Thread.isMainThread { go() } else { DispatchQueue.main.async(execute: go) }
+    }
+
+    private func build(_ room: CapturedRoom) {
+        var seen = Set<UUID>()
         var segs: [Seg] = []
-        func panel(_ t: simd_float4x4, _ d: simd_float3, _ kind: String, inset: Float) {
-            let g = SCNBox(width: CGFloat(max(0.01, d.x)), height: CGFloat(max(0.01, d.y)), length: CGFloat(0.005 + inset), chamferRadius: 0)
-            let m = SCNMaterial()
-            m.diffuse.contents = (Self.colors[kind] ?? .white).withAlphaComponent(kind == "wall" ? 0.18 : 0.45)
-            m.lightingModel = .constant
-            m.isDoubleSided = true
-            m.writesToDepthBuffer = false
-            g.materials = [m]
-            let n = SCNNode(geometry: g)
-            n.simdTransform = t
-            n.renderingOrder = 10
-            node.addChildNode(n)
-            // top-down segment along the element's local x
+        func surface(_ s: CapturedRoom.Surface, _ kind: String) {
+            seen.insert(s.identifier)
+            let d = s.dimensions
+            let key = String(format: "%@ %.2f %.2f", kind, d.x, d.y)
+            let n = reuse(s.identifier, key) { Self.panelNode(kind: kind, width: d.x, height: d.y) }
+            n.simdTransform = s.transform
+            let t = s.transform
             let c = simd_float3(t.columns.3.x, t.columns.3.y, t.columns.3.z)
             let x = simd_float3(t.columns.0.x, t.columns.0.y, t.columns.0.z) * (d.x / 2)
             segs.append(Seg(a: CGPoint(x: CGFloat(c.x - x.x), y: CGFloat(c.z - x.z)),
                             b: CGPoint(x: CGFloat(c.x + x.x), y: CGFloat(c.z + x.z)), kind: kind))
         }
-        room.walls.forEach { panel($0.transform, $0.dimensions, "wall", inset: 0) }
-        room.doors.forEach { panel($0.transform, $0.dimensions, "door", inset: 0.01) }
-        room.windows.forEach { panel($0.transform, $0.dimensions, "window", inset: 0.01) }
-        room.openings.forEach { panel($0.transform, $0.dimensions, "opening", inset: 0.01) }
+        room.walls.forEach { surface($0, "wall") }
+        room.doors.forEach { surface($0, "door") }
+        room.windows.forEach { surface($0, "window") }
+        room.openings.forEach { surface($0, "opening") }
+        for f in room.floors where f.polygonCorners.count >= 3 {
+            seen.insert(f.identifier)
+            let key = "floor " + f.polygonCorners.map { String(format: "%.2f,%.2f", $0.x, $0.y) }.joined(separator: " ")
+            let n = reuse(f.identifier, key) { Self.outlineNode(f.polygonCorners, color: .systemGray, radius: 0.006) }
+            n.simdTransform = f.transform
+        }
         var bx: [Box] = []
         for o in room.objects {
+            seen.insert(o.identifier)
             let d = o.dimensions
-            let g = SCNBox(width: CGFloat(d.x), height: CGFloat(d.y), length: CGFloat(d.z), chamferRadius: 0)
-            let m = SCNMaterial()
-            m.diffuse.contents = UIColor.white
-            m.fillMode = .lines
-            m.lightingModel = .constant
-            g.materials = [m]
-            let n = SCNNode(geometry: g)
+            let name = String(describing: o.category)
+            let key = String(format: "%@ %.2f %.2f %.2f", name, d.x, d.y, d.z)
+            let n = reuse(o.identifier, key) { Self.objectNode(name: name, size: d) }
             n.simdTransform = o.transform
-            node.addChildNode(n)
             let t = o.transform
             let c = simd_float3(t.columns.3.x, t.columns.3.y, t.columns.3.z)
             let ax = simd_float3(t.columns.0.x, t.columns.0.y, t.columns.0.z) * (d.x / 2)
             let az = simd_float3(t.columns.2.x, t.columns.2.y, t.columns.2.z) * (d.z / 2)
             bx.append(Box(corners: [c - ax - az, c + ax - az, c + ax + az, c - ax + az].map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.z)) }))
         }
+        for (id, e) in nodes where !seen.contains(id) { e.node.removeFromParentNode(); nodes[id] = nil }
         segments = segs
         boxes = bx
+    }
+
+    private func reuse(_ id: UUID, _ key: String, make: () -> SCNNode) -> SCNNode {
+        if let e = nodes[id], e.key == key { return e.node }
+        nodes[id]?.node.removeFromParentNode()
+        let n = make()
+        node.addChildNode(n)
+        nodes[id] = (n, key)
+        return n
+    }
+
+    // MARK: node builders (local frame of the RoomPlan element: x along, y up, z out)
+
+    private static func material(_ c: Any) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.diffuse.contents = c
+        m.lightingModel = .constant
+        m.isDoubleSided = true
+        return m
+    }
+
+    /// Bars between consecutive corners (closed loop), so outlines stay visible at any distance.
+    static func outlineNode(_ pts: [simd_float3], color: UIColor, radius: CGFloat) -> SCNNode {
+        let root = SCNNode()
+        let mat = material(color)
+        for i in 0..<pts.count {
+            let a = pts[i], b = pts[(i + 1) % pts.count]
+            let len = simd_distance(a, b)
+            guard len > 0.01 else { continue }
+            let g = SCNCylinder(radius: radius, height: CGFloat(len))
+            g.radialSegmentCount = 6
+            g.materials = [mat]
+            let n = SCNNode(geometry: g)
+            n.simdPosition = (a + b) / 2
+            // cylinder axis is +Y: rotate it onto a→b
+            let dir = simd_normalize(b - a)
+            n.simdOrientation = simd_quatf(from: simd_float3(0, 1, 0), to: dir)
+            n.renderingOrder = 20
+            root.addChildNode(n)
+        }
+        return root
+    }
+
+    static func panelNode(kind: String, width: Float, height: Float) -> SCNNode {
+        let root = SCNNode()
+        let color = colors[kind] ?? .white
+        let w = max(0.01, width) / 2, h = max(0.01, height) / 2
+        let edge: UIColor = kind == "wall" ? .white : color
+        let outline = outlineNode([simd_float3(-w, -h, 0), simd_float3(w, -h, 0), simd_float3(w, h, 0), simd_float3(-w, h, 0)],
+                                  color: edge, radius: kind == "wall" ? 0.008 : 0.012)
+        outline.simdPosition.z = kind == "wall" ? 0 : 0.01
+        root.addChildNode(outline)
+        let fill = SCNPlane(width: CGFloat(w * 2), height: CGFloat(h * 2))
+        let m = material(color.withAlphaComponent(kind == "wall" ? 0.10 : 0.30))
+        m.writesToDepthBuffer = false
+        fill.materials = [m]
+        let fn = SCNNode(geometry: fill)
+        fn.renderingOrder = 10
+        root.addChildNode(fn)
+        if kind == "wall", width > 0.4 {
+            let l = label(String(format: "%.2f m", width), color: .white)
+            l.simdPosition = simd_float3(0, 0, 0.03)
+            root.addChildNode(l)
+        } else if kind != "wall" {
+            let l = label(kind.capitalized, color: color)
+            l.simdPosition = simd_float3(0, h + 0.08, 0.03)
+            root.addChildNode(l)
+        }
+        return root
+    }
+
+    static func objectNode(name: String, size d: simd_float3) -> SCNNode {
+        let root = SCNNode()
+        let x = d.x / 2, y = d.y / 2, z = d.z / 2
+        let c = [simd_float3(-x, -y, -z), simd_float3(x, -y, -z), simd_float3(x, -y, z), simd_float3(-x, -y, z),
+                 simd_float3(-x, y, -z), simd_float3(x, y, -z), simd_float3(x, y, z), simd_float3(-x, y, z)]
+        root.addChildNode(outlineNode(Array(c[0..<4]), color: .systemYellow, radius: 0.005))
+        root.addChildNode(outlineNode(Array(c[4..<8]), color: .systemYellow, radius: 0.005))
+        for i in 0..<4 { root.addChildNode(outlineNode([c[i], c[i + 4]], color: .systemYellow, radius: 0.005)) }
+        let l = label(String(format: "%@  %.1f×%.1f m", name.capitalized, d.x, d.z), color: .systemYellow)
+        l.simdPosition = simd_float3(0, y + 0.1, 0)
+        root.addChildNode(l)
+        return root
+    }
+
+    /// Text on a camera-facing plane; images are cached per string.
+    static func label(_ text: String, color: UIColor) -> SCNNode {
+        let key = text + "|" + color.description
+        let img: UIImage
+        if let c = labelCache[key] { img = c } else {
+            let font = UIFont.systemFont(ofSize: 44, weight: .bold)
+            let size = (text as NSString).size(withAttributes: [.font: font])
+            let r = UIGraphicsImageRenderer(size: CGSize(width: size.width + 36, height: size.height + 16))
+            img = r.image { ctx in
+                let rect = CGRect(origin: .zero, size: r.format.bounds.size)
+                UIColor.black.withAlphaComponent(0.65).setFill()
+                UIBezierPath(roundedRect: rect, cornerRadius: rect.height / 2).fill()
+                (text as NSString).draw(at: CGPoint(x: 18, y: 8), withAttributes: [.font: font, .foregroundColor: color])
+            }
+            labelCache[key] = img
+        }
+        let h: CGFloat = 0.09
+        let plane = SCNPlane(width: h * img.size.width / img.size.height, height: h)
+        let m = material(img)
+        m.writesToDepthBuffer = false
+        m.readsFromDepthBuffer = false
+        plane.materials = [m]
+        let n = SCNNode(geometry: plane)
+        n.renderingOrder = 30
+        let b = SCNBillboardConstraint()
+        b.freeAxes = .Y
+        n.constraints = [b]
+        return n
     }
 }
 

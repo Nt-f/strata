@@ -18,11 +18,16 @@ enum ObjectCaptureJob {
     static func run(folder: URL, report: @escaping @Sendable (Double, String) -> Void) async throws -> String {
         guard isSupported else { throw JobError("Object Capture isn't supported on this device") }
         let fm = FileManager.default
-        let stills = folder.appendingPathComponent("stills")
-        let images = ((try? fm.contentsOfDirectory(atPath: stills.path)) ?? [])
-            .filter { ["heic", "jpg", "jpeg", "png"].contains(($0 as NSString).pathExtension.lowercased()) }
-            .sorted()
-        guard images.count >= 10 else { throw JobError("Needs at least 10 photos (this scan has \(images.count)); orbit the object again with auto stills on") }
+        func list(_ d: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: d.path)) ?? [])
+                .filter { ["heic", "jpg", "jpeg", "png"].contains(($0 as NSString).pathExtension.lowercased()) }.sorted()
+        }
+        // the guided detailed scan's photos win; else the AR take's stills
+        let guided = folder.appendingPathComponent("object/oc_images")
+        let useGuided = list(guided).count >= 10
+        let stills = useGuided ? guided : folder.appendingPathComponent("stills")
+        let images = list(stills)
+        guard images.count >= 10 else { throw JobError("Needs at least 10 photos (this scan has \(images.count)); use Detailed scan on the object's page") }
         // the session reads every file in its input folder: give it the images only (hard links, no copies)
         let input = fm.temporaryDirectory.appendingPathComponent("oc-\(UUID().uuidString)")
         try fm.createDirectory(at: input, withIntermediateDirectories: true)
@@ -38,6 +43,8 @@ enum ObjectCaptureJob {
         var cfg = PhotogrammetrySession.Configuration()
         cfg.sampleOrdering = .sequential
         cfg.featureSensitivity = .normal
+        let ckpt = folder.appendingPathComponent("object/oc_checkpoint")
+        if useGuided, fm.fileExists(atPath: ckpt.path) { cfg.checkpointDirectory = ckpt }
         let session = try PhotogrammetrySession(input: input, configuration: cfg)
         try session.process(requests: [.modelFile(url: out, detail: .reduced)])
         report(0.01, "Reading \(images.count) photos…")
@@ -62,7 +69,7 @@ enum ObjectCaptureJob {
         }
         if let errorText { throw JobError("Object Capture failed: \(errorText)") }
         guard resultOK, fm.fileExists(atPath: out.path) else { throw JobError("Object Capture produced no model") }
-        let summary: [String: Any] = ["images": images.count, "skipped": skipped, "detail": "reduced",
+        let summary: [String: Any] = ["images": images.count, "source": useGuided ? "object/oc_images (guided)" : "stills", "skipped": skipped, "detail": "reduced",
                                       "file": "object/model_oc.usdz", "created": ISO8601DateFormatter().string(from: Date()),
                                       "frame": "Object Capture's own frame (metric when stills carry LiDAR depth); not the project frame"]
         if let d = try? JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) {

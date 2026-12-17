@@ -94,6 +94,7 @@ final class ObjectTool: ObservableObject {
     let node = SCNNode()
     private let fitQ = DispatchQueue(label: "strata.boxfit", qos: .userInitiated)
     private var fitting = false
+    private var generation = 0
     private let lock = NSLock()
     private var lockedBox: UprightBox?
     private var lockedSeed: SIMD3<Float>?
@@ -106,6 +107,7 @@ final class ObjectTool: ObservableObject {
     func setCategory(_ c: String) { category = c; lock.lock(); lockedCategory = c; lock.unlock() }
 
     func reset() {
+        generation += 1
         seed = nil; box = nil; meshTriangles = 0
         lock.lock(); lockedSeed = nil; lockedBox = nil; lock.unlock()
         node.childNodes.forEach { $0.removeFromParentNode() }
@@ -113,6 +115,9 @@ final class ObjectTool: ObservableObject {
 
     func tap(_ view: ARSCNView?, at p: CGPoint) {
         guard let h = SceneTap.hit(view, at: p) else { return }
+        generation += 1
+        lastFit = .distantPast
+        meshTriangles = 0
         seed = h.point
         lock.lock(); lockedSeed = h.point; lockedBox = nil; lock.unlock()
         box = nil
@@ -124,10 +129,19 @@ final class ObjectTool: ObservableObject {
     }
 
     /// Re-fits the box from the current scene mesh (call periodically while scanning).
+    private var lastFit = Date.distantPast
+
     func refit(_ view: ARSCNView?) {
-        guard let seed, !fitting, let anchors = view?.session.currentFrame?.anchors.compactMap({ $0 as? ARMeshAnchor }),
-              !anchors.isEmpty else { return }
+        guard let seed, !fitting, Date().timeIntervalSince(lastFit) > 1.5,
+              let all = view?.session.currentFrame?.anchors.compactMap({ $0 as? ARMeshAnchor }) else { return }
+        // only mesh pieces near the object: copying the whole room every tick starved ARKit
+        let anchors = all.filter {
+            simd_distance(SIMD3<Float>($0.transform.columns.3.x, $0.transform.columns.3.y, $0.transform.columns.3.z), seed) < Float(Self.radius) + 1.5
+        }
+        guard !anchors.isEmpty else { return }
+        lastFit = Date()
         fitting = true
+        let gen = generation
         fitQ.async {
             let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
             let pts = MeshSampler.points(anchors, center: s, radius: Self.radius)
@@ -140,7 +154,7 @@ final class ObjectTool: ObservableObject {
             let geo = cropped.flatMap { m in b.map { ObjectTool.geometry(m, box: $0) } }
             DispatchQueue.main.async {
                 self.fitting = false
-                guard let b else { return }
+                guard let b, gen == self.generation else { return }
                 self.box = b
                 self.lock.lock(); self.lockedBox = b; self.lock.unlock()
                 self.show(b)
@@ -179,7 +193,7 @@ final class ObjectTool: ObservableObject {
         for a in anchors {
             let t = a.transform
             let ap = SIMD3<Float>(t.columns.3.x, t.columns.3.y, t.columns.3.z)
-            guard simd_distance(ap, c) < radius + 3 else { continue }
+            guard simd_distance(ap, c) < radius + 1.5 else { continue }
             let g = a.geometry
             let base = Int32(V.count)
             let vs = g.vertices
@@ -223,51 +237,68 @@ final class ObjectTool: ObservableObject {
         return g
     }
 
+    private static let exportQ = DispatchQueue(label: "strata.objectscan", qos: .utility)
+
+    /// Recorder queue: object.json right away (box from the last live fit, refined once if cheap); the
+    /// object's mesh files are cut and exported afterwards in the background so the save never waits on them.
+    func finish(folder: URL, anchors: [ARMeshAnchor]) {
+        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; lock.unlock()
+        let t0 = Date()
+        var o: [String: Any] = ["category": cat, "fit_source": "scene-mesh", "fitted_at": Naming.iso(Date())]
+        o["seed"] = seed.map(SceneTap.vec) ?? NSNull()
+        if let seed, !anchors.isEmpty {
+            let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
+            if let b = BoxFitter.fit(points: MeshSampler.points(anchors, center: s, radius: Self.radius), seed: s, radius: Self.radius) { box = b }
+        }
+        if let b = box {
+            o["box"] = ["center": b.center, "size": b.size, "yaw": b.yaw, "supportY": b.supportY, "points": b.points] as [String: Any]
+            o["scan"] = ["status": "pending"]
+        } else {
+            o["box"] = NSNull()
+            o["note"] = seed == nil ? "no object was selected (tap it or use the crosshair before recording)" : "box fit found nothing around the tap"
+        }
+        SceneTap.writeJSON(o, to: folder.appendingPathComponent("object.json"))
+        Diagnostics.log(String(format: "object finish: box %@ in %.2f s", box == nil ? "none" : "ok", Date().timeIntervalSince(t0)))
+        guard let b = box, let seed else { return }
+        let base = o
+        // mesh cut + files after the capture is sealed
+        Self.exportQ.async {
+            var o = base
+            let t1 = Date()
+            let (V, F) = ObjectTool.sceneMesh(anchors, near: seed, radius: Float(Self.radius))
+            let m = ObjectMesh.crop(vertices: V, faces: F, box: b)
+            var scan = ObjectTool.writeScan(m, to: folder)
+            scan["seconds"] = Date().timeIntervalSince(t1)
+            o["scan"] = scan
+            SceneTap.writeJSON(o, to: folder.appendingPathComponent("object.json"))
+            Diagnostics.log(String(format: "object scan: %d triangles in %.1f s", m.faces.count, Date().timeIntervalSince(t1)))
+        }
+    }
+
     /// Writes the object's own mesh: object/scan_mm.ply + scan_mm.stl (CAD frame, mm, for ScanRuler) and
-    /// scan.obj + scan.usdz (Y up, metres, for viewing on the phone).
+    /// scan.obj (Y up, metres). The USDZ for viewing is converted separately (ModelIO can be slow).
     static func writeScan(_ m: ObjectMesh, to folder: URL) -> [String: Any] {
         let dir = folder.appendingPathComponent("object")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var o: [String: Any] = ["triangles": m.faces.count, "vertices": m.vertices.count, "triangles_in": m.trianglesIn,
                                 "support_dropped": m.supportDropped, "frame": "object CAD frame (Z up), millimetres"]
+        guard !m.faces.isEmpty else { o["error"] = "no mesh inside the box"; return o }
+        var files: [String] = []
         do {
-            try m.ply().write(to: dir.appendingPathComponent("scan_mm.ply"))
-            try m.stl().write(to: dir.appendingPathComponent("scan_mm.stl"))
+            try m.ply().write(to: dir.appendingPathComponent("scan_mm.ply")); files.append("object/scan_mm.ply")
+            try m.stl().write(to: dir.appendingPathComponent("scan_mm.stl")); files.append("object/scan_mm.stl")
             let obj = dir.appendingPathComponent("scan.obj")
-            try m.objYUpMetres().write(to: obj)
-            o["files"] = ["object/scan_mm.ply", "object/scan_mm.stl", "object/scan.obj"]
-            let asset = MDLAsset(url: obj)
-            let usdz = dir.appendingPathComponent("scan.usdz")
+            try m.objYUpMetres().write(to: obj); files.append("object/scan.obj")
             if MDLAsset.canExportFileExtension("usdz") {
-                try asset.export(to: usdz)
-                o["files"] = ["object/scan_mm.ply", "object/scan_mm.stl", "object/scan.obj", "object/scan.usdz"]
+                let asset = MDLAsset(url: obj)
+                try asset.export(to: dir.appendingPathComponent("scan.usdz")); files.append("object/scan.usdz")
             }
         } catch {
             o["error"] = error.localizedDescription
             Diagnostics.log("object scan export: \(error.localizedDescription)")
         }
+        o["files"] = files
         return o
-    }
-
-    /// Recorder queue: final fit from the latest mesh, then object.json.
-    func finish(folder: URL, anchors: [ARMeshAnchor]) {
-        lock.lock(); let seed = lockedSeed; var box = lockedBox; let cat = lockedCategory; lock.unlock()
-        if let seed {
-            let s = Vec3(Double(seed.x), Double(seed.y), Double(seed.z))
-            if let b = BoxFitter.fit(points: MeshSampler.points(anchors, center: s, radius: Self.radius), seed: s, radius: Self.radius) { box = b }
-        }
-        var o: [String: Any] = ["category": cat, "fit_source": "scene-mesh", "fitted_at": Naming.iso(Date())]
-        o["seed"] = seed.map(SceneTap.vec) ?? NSNull()
-        if let b = box {
-            o["box"] = ["center": b.center, "size": b.size, "yaw": b.yaw, "supportY": b.supportY, "points": b.points] as [String: Any]
-            if let seed {
-                let (V, F) = ObjectTool.sceneMesh(anchors, near: seed, radius: Float(Self.radius))
-                o["scan"] = ObjectTool.writeScan(ObjectMesh.crop(vertices: V, faces: F, box: b), to: folder)
-            }
-        } else {
-            o["box"] = NSNull()
-        }
-        SceneTap.writeJSON(o, to: folder.appendingPathComponent("object.json"))
     }
 }
 
