@@ -7,6 +7,8 @@ import UIKit
 ///   GET /?k=KEY                     HTML index (for a browser)
 ///   GET /api/captures?k=KEY         JSON list
 ///   GET /c/<name>.zip?k=KEY         the capture as a streamed ZIP64 (no temp file)
+///   GET /api/projects?k=KEY         JSON list of projects
+///   GET /p/<project-id>.zip?k=KEY   a whole project (project.json + every asset)
 /// Also advertised over Bonjour as _strata._tcp. Every request needs the key shown in the app.
 final class TransferServer: ObservableObject {
     static let shared = TransferServer()
@@ -89,8 +91,17 @@ final class TransferServer: ObservableObject {
         let path = comps.path.removingPercentEncoding ?? comps.path
         let store = CaptureStore.shared
         let items = (try? FileManager.default.contentsOfDirectory(at: store.root, includingPropertiesForKeys: nil))?.filter(\.hasDirectoryPath) ?? []
+        let projects = (try? FileManager.default.contentsOfDirectory(at: ProjectStore.shared.root, includingPropertiesForKeys: nil))?.filter(\.hasDirectoryPath) ?? []
         if path == "/" {
-            var html = "<!doctype html><meta charset=utf-8><title>Strata</title><style>body{font:15px system-ui;margin:2em}td{padding:4px 12px}</style><h2>Strata captures</h2><table>"
+            var html = "<!doctype html><meta charset=utf-8><title>Strata</title><style>body{font:15px system-ui;margin:2em}td{padding:4px 12px}</style><h2>Projects</h2><table>"
+            for u in projects.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                let n = u.lastPathComponent
+                let display = ProjectItem(url: u).name
+                let size = ByteCountFormatter.string(fromByteCount: CaptureStore.folderSize(u), countStyle: .file)
+                let href = "/p/\(n.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? n).zip?k=\(key)"
+                html += "<tr><td><a href=\"\(href)\">\(display.replacingOccurrences(of: "<", with: "&lt;"))</a></td><td>\(n)</td><td>\(size)</td></tr>"
+            }
+            html += "</table><h2>Quick captures</h2><table>"
             for u in items.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
                 let n = u.lastPathComponent
                 let size = ByteCountFormatter.string(fromByteCount: CaptureStore.folderSize(u), countStyle: .file)
@@ -104,6 +115,20 @@ final class TransferServer: ObservableObject {
             let list: [[String: Any]] = items.map { ["name": $0.lastPathComponent, "bytes": CaptureStore.folderSize($0)] }
             let d = (try? JSONSerialization.data(withJSONObject: list)) ?? Data("[]".utf8)
             return send(c, 200, "application/json", d)
+        }
+        if path == "/api/projects" {
+            let list: [[String: Any]] = projects.map { ["id": $0.lastPathComponent, "name": ProjectItem(url: $0).name,
+                                                        "bytes": CaptureStore.folderSize($0)] }
+            let d = (try? JSONSerialization.data(withJSONObject: list)) ?? Data("[]".utf8)
+            return send(c, 200, "application/json", d)
+        }
+        if path.hasPrefix("/p/"), path.hasSuffix(".zip") {
+            let name = String(path.dropFirst(3).dropLast(4))
+            guard !name.contains("/"), let folder = projects.first(where: { $0.lastPathComponent == name }) else {
+                return send(c, 404, "text/plain", Data("no such project".utf8))
+            }
+            ProjectStore.shared.reconcile(ProjectItem(url: folder))
+            return streamZip(c, folder: folder, headOnly: parts[0] == "HEAD")
         }
         if path.hasPrefix("/c/"), path.hasSuffix(".zip") {
             let name = String(path.dropFirst(3).dropLast(4))

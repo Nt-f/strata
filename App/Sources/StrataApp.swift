@@ -10,7 +10,7 @@ struct StrataApp: App {
             RootView()
                 .environmentObject(settings)
                 .preferredColorScheme(.dark)
-                .onAppear { CaptureStore.shared.refresh() }
+                .onAppear { CaptureStore.shared.refresh(); ProjectStore.shared.refresh() }
         }
     }
 }
@@ -21,13 +21,16 @@ enum CaptureMode: String, CaseIterable, Identifiable {
 }
 
 struct RootView: View {
-    @State private var tab = 0
+    @State private var tab = 3
     @State private var mode: CaptureMode = .ar
 
     var body: some View {
         TabView(selection: $tab) {
+            ProjectsView()
+                .tabItem { Label("Projects", systemImage: "folder") }
+                .tag(3)
             captureTab
-                .tabItem { Label("Capture", systemImage: "camera.viewfinder") }
+                .tabItem { Label("Quick capture", systemImage: "camera.viewfinder") }
                 .tag(0)
             LibraryView()
                 .tabItem { Label("Library", systemImage: "square.stack.3d.up") }

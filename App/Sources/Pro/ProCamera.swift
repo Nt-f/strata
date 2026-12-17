@@ -284,6 +284,7 @@ final class ProCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate
             "name": folder.lastPathComponent, "settings": settings.asJSONObject,
         ]
         if final { meta["photos"] = index; meta["videos"] = videoIndex; meta["finished"] = true }
+        CaptureStore.shared.decorate(&meta, folder: folder)
         if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: folder.appendingPathComponent("capture.json"), options: .atomic)
         }

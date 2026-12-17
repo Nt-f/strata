@@ -47,6 +47,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(obj["track"] as? String, "limited:excessiveMotion")
         XCTAssertTrue(obj["iso"] is NSNull)
         XCTAssertEqual((obj["pose"] as? [Double])?.count, 16)
+        var rt = r
+        rt.torch = 1; rt.torchLevel = 0.75; rt.torchSettling = true
+        let ot = try JSONSerialization.jsonObject(with: Data(rt.jsonLine.utf8)) as! [String: Any]
+        XCTAssertEqual(ot["torch"] as? Int, 1)
+        XCTAssertEqual(ot["torch_level"] as? Double, 0.75)
+        XCTAssertEqual(ot["torch_settling"] as? Bool, true)
+        XCTAssertNil(obj["torch"])
         var r2 = r
         r2.wbGains = [2.1, 1, 1.7]; r2.lensPosition = 0.8; r2.features = 123; r2.hasSmoothDepth = true
         let o2 = try JSONSerialization.jsonObject(with: Data(r2.jsonLine.utf8)) as! [String: Any]
@@ -81,6 +88,33 @@ final class CoreTests: XCTestCase {
         for (k, _) in m.cells {                     // keys round-trip to the right voxel, negatives included
             let c = m.center(of: k)
             XCTAssertTrue(pts.contains { abs($0.x - c.x) < 0.05 + 1e-9 && abs($0.y - c.y) < 0.05 + 1e-9 && abs($0.z - c.z) < 0.05 + 1e-9 })
+        }
+    }
+
+    func testProjectManifest() throws {
+        XCTAssertEqual(Naming.sanitize("Bedroom (main) – 2nd floor!"), "Bedroom_main_2nd_floor")
+        XCTAssertEqual(Naming.sanitize("../../etc"), "etc")
+        XCTAssertEqual(Naming.sanitize("🙂"), "untitled")
+        let d = Date(timeIntervalSince1970: 1_797_520_000)
+        var m = ProjectManifest(id: "Bedroom_" + Naming.stamp(d), name: "Bedroom", created: Naming.iso(d))
+        XCTAssertEqual(m.nextName(stem: "Vent"), "Vent 1")
+        let id1 = m.newAssetId(name: "Vent 1", date: d)
+        m.assets.append(AssetEntry(id: id1, kind: .fixture, name: "Vent 1", created: Naming.iso(d), relocalized: true))
+        XCTAssertEqual(m.nextName(stem: "Vent"), "Vent 2")
+        let id2 = m.newAssetId(name: "Vent 1", date: d)
+        XCTAssertNotEqual(id1, id2)
+        m.anchor = id1
+        let back = try JSONDecoder().decode(ProjectManifest.self, from: m.encoded())
+        XCTAssertEqual(back, m)
+        let obj = try JSONSerialization.jsonObject(with: m.encoded()) as! [String: Any]
+        XCTAssertEqual(obj["format"] as? String, "strata-project")
+        XCTAssertEqual((obj["assets"] as! [[String: Any]])[0]["kind"] as? String, "fixture")
+        if let out = ProcessInfo.processInfo.environment["STRATA_TEST_OUT"] {
+            try m.encoded().write(to: URL(fileURLWithPath: out).appendingPathComponent("project.json"))
+            let b = UprightBox(center: [1, 0.5, 2], size: [1.2, 1, 0.6], yaw: 0.5, supportY: 0, points: 10)
+            let c = b.corner(1, -1, 1)
+            let j: [String: Any] = ["box": ["center": b.center, "size": b.size, "yaw": b.yaw], "corner_px_ny_pz": [c.x, c.y, c.z]]
+            try JSONSerialization.data(withJSONObject: j).write(to: URL(fileURLWithPath: out).appendingPathComponent("box.json"))
         }
     }
 

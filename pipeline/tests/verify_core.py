@@ -3,7 +3,7 @@
 
     verify_core.py DIR      (DIR = STRATA_TEST_OUT used by `swift test`)
 """
-import sys, zipfile
+import json, sys, zipfile
 from pathlib import Path
 import numpy as np
 
@@ -30,4 +30,21 @@ assert np.allclose(imu["motion"][1][0][4:7], [0, -1, 0]) and np.isclose(imu["mot
 fp = ingest.read_features_bin(d / "features.bin")
 t, ids, xyz = fp[7]
 assert t == 9.5 and list(ids) == [42, 1 << 40] and np.allclose(xyz, [[1, 2, 3], [-4, -5, -6]])
+# project.json written by Swift parses with the documented fields
+pj = json.load(open(d / "project.json"))
+assert pj["format"] == "strata-project" and pj["version"] == 1, pj
+assert pj["assets"][0]["kind"] == "fixture" and pj["anchor"] == pj["assets"][0]["id"], pj
+
+# upright-box yaw convention: right-handed about +Y, local x = (cos, 0, -sin), local z = (sin, 0, cos)
+bj = json.load(open(d / "box.json"))
+b = bj["box"]; c, s_ = np.cos(b["yaw"]), np.sin(b["yaw"])
+R = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])                # standard right-handed R_y(yaw)
+corner = np.array(b["center"]) + R @ (np.array(b["size"]) / 2 * np.array([1, -1, 1]))
+assert np.allclose(corner, bj["corner_px_ny_pz"], atol=1e-9), (corner, bj["corner_px_ny_pz"])
+# in Blender (ARKit (x,y,z) -> Blender (x,-z,y)) the same box is rotation_euler.z = yaw
+def to_bl(p): return np.array([p[0], -p[2], p[1]])
+Rz = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+local_bl = to_bl(np.array(b["size"]) / 2 * np.array([1, -1, 1]))
+assert np.allclose(to_bl(np.array(b["center"])) + Rz @ local_bl, to_bl(corner), atol=1e-9)
+
 print("verify_core: OK -", len(names), "zip members,", len(recs), "depth records")

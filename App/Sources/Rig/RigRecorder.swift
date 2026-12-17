@@ -299,6 +299,7 @@ final class RigRecorder: NSObject, ObservableObject, AVCaptureDataOutputSynchron
             "name": folder.lastPathComponent, "settings": settings.asJSONObject, "rig": status,
         ]
         if final { meta["wide_frames"] = wi; meta["ultrawide_frames"] = ui; meta["finished"] = true }
+        CaptureStore.shared.decorate(&meta, folder: folder)
         if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: folder.appendingPathComponent("capture.json"), options: .atomic)
         }

@@ -41,7 +41,47 @@ final class CaptureStore: ObservableObject {
         DispatchQueue.main.async { self.items = list }
     }
 
+    // MARK: project assets
+    // A project asset is recorded by the same recorders as a quick capture: while a project capture
+    // screen is open it installs `assetProvider`, every recorder's newCapture() asks it for a fresh
+    // asset folder, and every writeMeta() calls decorate() so capture.json gets the "project" block.
+
+    private let assetLock = NSLock()
+    private var assetProvider: (() -> AssetContext?)?
+    private var assetsByFolder: [URL: AssetContext] = [:]
+
+    func setAssetProvider(_ p: (() -> AssetContext?)?) {
+        assetLock.lock(); assetProvider = p; assetLock.unlock()
+    }
+
+    func asset(for folder: URL) -> AssetContext? {
+        assetLock.lock(); defer { assetLock.unlock() }
+        return assetsByFolder[folder.standardizedFileURL]
+    }
+
+    func updateAsset(_ folder: URL, _ change: (inout AssetContext) -> Void) {
+        assetLock.lock(); defer { assetLock.unlock() }
+        let k = folder.standardizedFileURL
+        if var a = assetsByFolder[k] { change(&a); assetsByFolder[k] = a }
+    }
+
+    /// Adds the project block to a capture.json dictionary when `folder` is a project asset.
+    func decorate(_ meta: inout [String: Any], folder: URL) {
+        guard let a = asset(for: folder) else { return }
+        meta["project"] = a.jsonBlock
+        meta["name"] = a.name
+    }
+
     func newCapture(name: String) throws -> URL {
+        assetLock.lock()
+        let provider = assetProvider
+        assetLock.unlock()
+        let pending = provider?()
+        if let p = pending { assetLock.lock(); assetsByFolder[p.folder.standardizedFileURL] = p; assetLock.unlock() }
+        if let p = pending {
+            try FileManager.default.createDirectory(at: p.folder, withIntermediateDirectories: true)
+            return p.folder
+        }
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd_HHmmss"
         f.locale = Locale(identifier: "en_US_POSIX")

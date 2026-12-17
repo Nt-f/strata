@@ -1,4 +1,5 @@
 import ARKit
+import AVFoundation
 import Combine
 import Foundation
 import SceneKit
@@ -36,6 +37,37 @@ struct ARHUD: Equatable {
     var message: String? = nil
 }
 
+/// What an AR recording is for. Project assets use a profile; quick captures use `.standard`.
+enum ARProfile: String {
+    case standard, room, object, photos, fixture, material
+
+    /// Records the continuous frame stream (video + per-frame depth); photos/fixtures record stills only.
+    var recordsStream: Bool { self != .photos && self != .fixture }
+
+    /// Profile overrides on top of the user's settings.
+    func apply(_ base: CaptureSettings) -> CaptureSettings {
+        var s = base
+        switch self {
+        case .standard: break
+        case .room:
+            s.roomPlan = true; s.saveWorldMap = true; s.sceneMesh = true
+        case .object:
+            s.streamFormat = .hd1440p60; s.roomPlan = false; s.saveWorldMap = false; s.sceneMesh = true
+            s.autoStills = true; s.stillStrideCm = 8; s.stillStrideDeg = 8
+        case .photos, .fixture:
+            s.roomPlan = false; s.saveWorldMap = false; s.sceneMesh = true; s.autoStills = false
+        case .material:
+            s.streamFormat = .uhd4k30; s.roomPlan = false; s.saveWorldMap = false; s.sceneMesh = false
+            s.autoStills = true; s.stillStrideCm = 3; s.stillStrideDeg = 6
+            s.lockExposure = true; s.lockWhiteBalance = true; s.coverageOverlay = false
+        }
+        return s
+    }
+}
+
+/// Relocalization against a project's anchor world map.
+enum Reloc: Equatable { case none, relocalizing, aligned, skipped }
+
 /// AR mode: ARKit world tracking + LiDAR, recording the full frame stream, depth, auto stills,
 /// scene mesh, world map and (optionally) RoomPlan in one session.
 final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
@@ -44,12 +76,28 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var state: State = .idle
     @Published private(set) var hud = ARHUD()
     @Published private(set) var lastCapture: URL?
+    @Published private(set) var reloc: Reloc = .none
 
-    var settings = CaptureSettings()
+    private var _settings = CaptureSettings()
+    /// The user's settings with the profile's overrides applied.
+    var settings: CaptureSettings {
+        get { _settings }
+        set { _settings = profile.apply(newValue) }
+    }
+    var profile: ARProfile = .standard { didSet { _settings = profile.apply(_settings) } }
+    /// Project anchor: when set, the session starts from this map and recording waits for relocalization.
+    var anchorMap: ARWorldMap?
+    /// Called on the recorder queue just before the final capture.json is written (write extra files here).
+    var onWillFinish: ((URL, ARFrame?) -> Void)?
+    /// Called on the main thread when a recording is sealed.
+    var onFinished: ((URL) -> Void)?
+    /// Material mode: frames per torch phase (on N frames, off N frames).
+    var torchPeriod = 12
+
     weak var view: ARSCNView?
     var session: ARSession? { view?.session }
 
-    private let q = DispatchQueue(label: "strata.ar.delegate", qos: .userInteractive)
+    let q = DispatchQueue(label: "strata.ar.delegate", qos: .userInteractive)
     private let covQ = DispatchQueue(label: "strata.ar.coverage", qos: .utility)
 
     // recording state (touched on q only)
@@ -90,6 +138,13 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     private var currentFormat: ARConfiguration.VideoFormat?
     private var resolutionWarned = false
     private var depthMissingLogged = false
+    private var sawRelocalizing = false
+    private var normalSince: Double?
+    private var relocAligned = false
+    private var torchOn = false
+    private var torchLastToggle = -100
+    private var torchEverActive = false
+    private var torchError: String?
 
     // coverage (covQ)
     let coverage = CoverageMap(voxel: 0.08, wantDirections: 5)
@@ -133,6 +188,10 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         if let fmt { c.videoFormat = fmt }
         currentFormat = c.videoFormat
         c.isAutoFocusEnabled = !settings.lockFocus
+        if profile == .object, ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) {
+            c.sceneReconstruction = .meshWithClassification     // lets the box fitter ignore walls/ceiling
+        }
+        if let m = anchorMap { c.initialWorldMap = m }
         return c
     }
 
@@ -140,7 +199,11 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         guard let session else { return }
         session.delegate = self
         session.delegateQueue = q
-        session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
+        let cfg = makeConfig()
+        let hasMap = cfg.initialWorldMap != nil
+        q.async { self.sawRelocalizing = false; self.normalSince = nil; self.relocAligned = false }
+        DispatchQueue.main.async { if self.state == .idle { self.reloc = hasMap ? .relocalizing : .none } }
+        session.run(cfg, options: [.resetTracking, .removeExistingAnchors])
         if thermalObs == nil {
             thermalObs = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
                 let s = ProcessInfo.processInfo.thermalState
@@ -166,13 +229,22 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: recording
 
+    /// Record without waiting for relocalization (the asset is then stored in its own frame).
+    func skipRelocalization() {
+        if reloc == .relocalizing { reloc = .skipped }
+    }
+
+    var canStart: Bool { state == .idle && reloc != .relocalizing }
+
     func start(name: String) {
-        guard state == .idle, let session else { return }
+        guard state == .idle, reloc != .relocalizing, let session else { return }
         let folder: URL
         do { folder = try CaptureStore.shared.newCapture(name: name) } catch {
             publish { $0.message = "Cannot create capture folder: \(error.localizedDescription)" }
             return
         }
+        let aligned = reloc == .aligned
+        CaptureStore.shared.updateAsset(folder) { $0.relocalized = aligned }
         UIApplication.shared.isIdleTimerDisabled = true
         haptic.prepare()
         let s = settings
@@ -191,9 +263,14 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             self.pathLength = 0
             self.lastPose = nil
             self.hiResInFlight = false
-            self.hiResWorks = s.autoStills
+            self.hiResWorks = true
             self.resolutionWarned = false
             self.depthMissingLogged = false
+            self.torchOn = false
+            self.torchLastToggle = -100
+            self.torchEverActive = false
+            self.torchError = nil
+            self.log?.write("profile \(self.profile.rawValue), relocalization: \(aligned ? "aligned to project anchor" : (self.anchorMap == nil ? "no anchor" : "skipped"))")
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent("stream"), withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: folder.appendingPathComponent("stills"), withIntermediateDirectories: true)
             self.framesFile = AppendFile(folder.appendingPathComponent("stream/frames.jsonl"), label: "frames")
@@ -212,7 +289,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             self.recording = true
             self.covQ.async { self.coverage.removeAll() }
             // the first hi-res frame after a session start can carry a bad pose (iOS 26.0): take one and discard it
-            if s.autoStills { session.captureHighResolutionFrame { _, err in
+            do { session.captureHighResolutionFrame { _, err in
                 self.q.async { if let err { self.hiResWorks = false; self.log?.write("hi-res stills unavailable: \(err.localizedDescription); promoting stream frames instead") } }
             } }
         }
@@ -266,7 +343,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             if self.imuOn { self.log?.write(self.imu.stop()); self.imuOn = false }
             self.log?.write("feature points logged: \(self.featureCount)")
             self.log?.write("stop: \(self.frameIndex) frames, \(self.video?.dropped ?? 0) dropped, \(self.depthWriter?.count ?? 0) depth, \(self.stillIndex) stills")
-            if let folder, let frame = session?.currentFrame {
+            if self.profile == .material { self.setTorch(false) }
+            if let folder, [.standard, .room, .object].contains(self.profile), let frame = session?.currentFrame {
                 let meshes = frame.anchors.compactMap { $0 as? ARMeshAnchor }
                 if !meshes.isEmpty {
                     try? FileManager.default.createDirectory(at: folder.appendingPathComponent("mesh"), withIntermediateDirectories: true)
@@ -299,6 +377,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     self.stillsFile?.close()
                     self.stillDepth?.close()
                     if let e = self.video?.error { self.log?.write("video writer error: \(e.localizedDescription)") }
+                    if let folder { self.onWillFinish?(folder, session?.currentFrame) }
                     self.writeMeta(final: true)
                     self.log?.close()
                     self.video = nil
@@ -313,6 +392,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                     DispatchQueue.main.async {
                         self.lastCapture = folder
                         self.state = .idle
+                        if let folder { self.onFinished?(folder) }
                         UIApplication.shared.isIdleTimerDisabled = false
                         self.lockCamera(false, false)
                     }
@@ -363,6 +443,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
         motion.update(t: t, pose: pose)
+        if anchorMap != nil && !relocAligned { updateReloc(track: track, ok: trackOK, t: t) }
         if t - fpsCounter.t >= 1 {
             fps = Double(fpsCounter.n) / max(1e-3, t - fpsCounter.t)
             fpsCounter = (t, 0)
@@ -383,8 +464,10 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             depthFrame = DepthFrame(depth: sd.depthMap, confidence: sd.confidenceMap)
         }
 
-        if recording && !waitForRoom {
+        if recording && !waitForRoom && profile.recordsStream {
             record(frame: frame, t: t, pose: pose, track: track, trackOK: trackOK, depth: depthFrame)
+        } else if let d = depthFrame {
+            lastDepth = (frameIndex, t, d)           // stills-only profiles: depth for the next still
         }
         if recording, let d = depthFrame, t - lastCoverageT > 0.1 {
             lastCoverageT = t
@@ -445,6 +528,17 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             nFeat = pts.count
             featureCount += pts.count
         }
+        var torchReq: Int?, torchLevel: Double?, settling = false
+        if profile == .material {
+            let want = (i / max(1, torchPeriod)) % 2 == 0
+            if want != torchOn || i == 0 { setTorch(want); torchOn = want; torchLastToggle = i }
+            torchReq = torchOn ? 1 : 0
+            settling = i - torchLastToggle < 3
+            if let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera, dev.hasTorch {
+                torchLevel = Double(dev.torchLevel)
+                if dev.isTorchActive { torchEverActive = true }
+            }
+        }
         let K = ARRecorder.intrinsics(frame.camera.intrinsics)
         let le = frame.lightEstimate
         let cs = camState
@@ -454,7 +548,9 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
                               hasDepth: depth != nil && depthWriter != nil, angSpeed: motion.angSpeed, linSpeed: motion.linSpeed,
                               wbGains: cs?.wb, lensPosition: cs?.lens, exposureTargetOffset: cs?.eto,
                               hasSmoothDepth: smooth, features: nFeat)
-        framesFile?.append(rec.jsonLine)
+        var line = rec
+        line.torch = torchReq; line.torchLevel = torchLevel; line.torchSettling = settling
+        framesFile?.append(line.jsonLine)
 
         if let lp = lastPose { pathLength += pose.distance(to: lp) }
         lastPose = pose
@@ -684,7 +780,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             "name": folder.lastPathComponent, "started": ISO8601DateFormatter().string(from: startDate),
             "settings": settings.asJSONObject,
             "exposure_locked": settings.lockExposure, "white_balance_locked": settings.lockWhiteBalance,
-            "room": settings.roomPlan, "mesh": settings.sceneMesh,
+            "room": settings.roomPlan, "mesh": settings.sceneMesh, "profile": profile.rawValue,
         ]
         if final {
             meta["duration_s"] = Date().timeIntervalSince(startDate)
@@ -698,9 +794,48 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
             meta["coverage"] = coverageFrac
             meta["finished"] = true
         }
+        CaptureStore.shared.decorate(&meta, folder: folder)
         if let d = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: folder.appendingPathComponent("capture.json"), options: .atomic)
         }
+    }
+
+    // MARK: project frame / torch
+
+    private func updateReloc(track: Track, ok: Bool, t: Double) {
+        if case .limited(let r) = track, r == "relocalizing" { sawRelocalizing = true }
+        if ok {
+            if normalSince == nil { normalSince = t }
+        } else {
+            normalSince = nil
+        }
+        // aligned = normal tracking after ARKit reported relocalizing (or 1 s of normal tracking)
+        if ok, sawRelocalizing || (normalSince.map { t - $0 > 1.0 } ?? false) {
+            relocAligned = true
+            log?.write("relocalized against the project anchor")
+            DispatchQueue.main.async { if self.reloc == .relocalizing { self.reloc = .aligned } }
+        }
+    }
+
+    /// On the recorder queue. ARKit owns the device; torch changes are best effort and logged.
+    private func setTorch(_ on: Bool) {
+        guard let dev = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera, dev.hasTorch else {
+            if torchError == nil { torchError = "no torch on the ARKit camera"; log?.write("torch: \(torchError!)") }
+            return
+        }
+        do {
+            try dev.lockForConfiguration()
+            if on { try dev.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel) } else { dev.torchMode = .off }
+            dev.unlockForConfiguration()
+        } catch {
+            if torchError == nil { torchError = error.localizedDescription; log?.write("torch failed: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Material mode summary for material.json (recorder queue).
+    var torchReport: [String: Any] {
+        ["level": Double(AVCaptureDevice.maxAvailableTorchLevel), "period_frames": torchPeriod,
+         "ok": torchEverActive && torchError == nil, "error": torchError ?? NSNull()]
     }
 
     // MARK: helpers

@@ -34,6 +34,9 @@ public struct FrameRecord: Sendable {
     public var exposureTargetOffset: Double?
     public var hasSmoothDepth = false
     public var features: Int?           // ARKit raw feature points this frame
+    public var torch: Int?              // material mode: torch state requested for this frame (0/1)
+    public var torchLevel: Double?      // what the device reported
+    public var torchSettling = false    // within a few frames of a toggle
 
     public init(i: Int, t: Double, pose: Pose, K: [Double], w: Int, h: Int, track: Track,
                 exposure: Double? = nil, iso: Double? = nil, ev: Double? = nil, lux: Double? = nil,
@@ -63,6 +66,9 @@ public struct FrameRecord: Sendable {
         if let v = exposureTargetOffset { s += ",\"eto\":\(fmt(v, 3))" }
         if hasSmoothDepth { s += ",\"ds\":true" }
         if let v = features { s += ",\"fp\":\(v)" }
+        if let v = torch { s += ",\"torch\":\(v)" }
+        if let v = torchLevel { s += ",\"torch_level\":\(fmt(v, 3))" }
+        if torchSettling { s += ",\"torch_settling\":true" }
         return s + "}\n"
     }
 }
