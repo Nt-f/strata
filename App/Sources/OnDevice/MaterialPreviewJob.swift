@@ -40,6 +40,12 @@ enum MaterialPreviewJob {
         var frames: [Int: Frame] = [:]
         var firstT = Double.infinity
         var cands: [MaterialPreview.Candidate] = []
+        // ARKit keeps tracking while it looks for the project's room ("limited:relocalizing"): those poses
+        // agree with the sample square, which was marked in the same session. When relocalization succeeds
+        // the world frame jumps, so only frames before the first relocalizing <-> normal switch are used.
+        var segment: Bool?                      // true = relocalizing frames, false = normal frames
+        var switched = false
+        var nReloc = 0
         for line in fd.split(separator: UInt8(ascii: "\n")) {
             guard let j = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                   let i = j["i"] as? Int, let t = (j["t"] as? NSNumber)?.doubleValue,
@@ -48,19 +54,25 @@ enum MaterialPreviewJob {
             firstT = min(firstT, t)
             let f = Frame(i: i, t: t, pose: pose, K: K, w: w, h: h, blur: (j["blur"] as? NSNumber)?.doubleValue ?? 0,
                           torch: j["torch"] as? Int, settling: (j["torch_settling"] as? Bool) ?? false,
-                          normal: (j["track"] as? String) == "normal",
+                          normal: ["normal", "limited:relocalizing"].contains((j["track"] as? String) ?? ""),
                           ang: (j["ang"] as? NSNumber)?.doubleValue ?? 0, lin: (j["lin"] as? NSNumber)?.doubleValue ?? 0)
+            if f.normal, !switched {
+                let reloc = (j["track"] as? String) == "limited:relocalizing"
+                if segment == nil { segment = reloc } else if segment != reloc { switched = true }
+            }
             // ambient frames only (torch off or no torch), tracked, whole square in view
-            guard f.normal, f.torch != 1, !f.settling, pose.count == 16,
+            guard f.normal, !switched, f.torch != 1, !f.settling, pose.count == 16,
                   MaterialPreview.imageCorners(plane, pose: pose, K: K, w: w, h: h) != nil,
                   let b = MaterialPreview.bin(plane, camera: Vec3(pose[3], pose[7], pose[11])) else { continue }
             frames[i] = f
+            if segment == true { nReloc += 1 }
             cands.append(.init(index: i, bin: b, sharpness: -f.blur))
         }
         // prefer frames taken while the phone was held still (sharper, better poses) when there are enough
         let still = cands.filter { frames[$0.index]?.still ?? false }
         let pool = Set(still.map(\.bin)).count >= 3 && still.count >= 6 ? still : cands
         let chosen = MaterialPreview.select(pool, perBin: 4, maxTotal: 36)
+        Diagnostics.log("material preview: \(cands.count) candidate frames (\(nReloc) while relocalizing\(switched ? ", stopped at the world-frame jump" : "")), \(chosen.count) chosen")
         guard chosen.count >= 3 else { throw JobError("Only \(chosen.count) usable views of the sample: record again and visit more of the guide balls") }
         let want = Dictionary(uniqueKeysWithValues: chosen.compactMap { frames[$0].map { ($0.t, $0) } })
         let times = want.keys.sorted()

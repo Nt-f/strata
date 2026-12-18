@@ -526,4 +526,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(g2.first?.area ?? 0, 0.125, accuracy: 1e-9)
         XCTAssertEqual(g2.first?.center.0 ?? 0, 0.75, accuracy: 1e-9)
     }
+
+    func testQualityRelocalizingIsNotATrackingFailure() {
+        var lines: [String] = []
+        for k in 0..<300 {
+            let x = Double(k) * 0.01
+            lines.append("{\"t\":\(Double(k) / 30),\"track\":\"limited:relocalizing\",\"d\":true,\"pose\":[1,0,0,\(x),0,1,0,0,0,0,1,0,0,0,0,1]}")
+        }
+        let r = QualityReport.from(framesJSONL: Data(lines.joined(separator: "\n").utf8))
+        XCTAssertEqual(r.trackingNormal, 1, accuracy: 1e-9)
+        XCTAssertFalse(r.issues.contains { $0.text.hasPrefix("Tracking limited") })
+        XCTAssertTrue(r.issues.contains { $0.text.contains("Not matched to the project's room") })
+        XCTAssertEqual(r.grade, "A")
+    }
 }

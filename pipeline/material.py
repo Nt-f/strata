@@ -831,7 +831,15 @@ def process(asset_dir, out_dir, texel_mm=0.5, free_f0=False, crop=0.8, align_fra
         video = root / "stream/rgb.mov"
         notes = []
         texel = texel_mm / 1000.0
-        usable = [f for f in frames if f.get("track", "normal") == "normal" and not f.get("torch_settling")]
+        # relocalizing frames are tracked fine (ARKit still looking for the project's room); the sample square was
+        # marked before recording, so use the first stretch before any world-frame jump (ingest.track_segments)
+        from ingest import track_segments
+        segs = track_segments([f for f in frames if not f.get("torch_settling")],
+                              lambda f: f.get("track", "normal"), lambda f: f.get("t", 0.0))
+        usable = segs[0] if segs else []
+        if len(segs) > 1:
+            notes.append("tracking switched between relocalizing and normal: used the %d frames before the first "
+                          "world-frame jump" % len(usable))
         cams = np.stack([f["_c2w"][:3, 3] for f in usable]) if usable else np.zeros((1, 3))
         plane = Plane(mat["plane"], texel, cams)
 

@@ -33,7 +33,7 @@ public struct QualityReport: Codable, Sendable, Equatable {
         var dts: [Double] = []
         var lux: [Double] = []
         var expo: [Double] = []
-        var normal = 0, depth = 0, fast = 0
+        var normal = 0, depth = 0, fast = 0, reloc = 0
         var times: [Double] = []
         for line in data.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
@@ -41,7 +41,8 @@ public struct QualityReport: Codable, Sendable, Equatable {
             r.frames += 1
             times.append(t)
             let track = o["track"] as? String ?? ""
-            if track == "normal" { normal += 1 } else {
+            // relocalizing = ARKit still looking for the project's saved room: tracking itself is fine
+            if track == "normal" { normal += 1 } else if track == "limited:relocalizing" { normal += 1; reloc += 1 } else {
                 let reason = track.hasPrefix("limited:") ? String(track.dropFirst(8)) : track
                 r.limitedReasons[reason, default: 0] += 1
             }
@@ -84,6 +85,10 @@ public struct QualityReport: Codable, Sendable, Equatable {
             add(2, String(format: "Tracking limited %.0f%% of the time (mostly %@)", (1 - r.trackingNormal) * 100, top), 35)
         } else if r.trackingNormal < 0.95 {
             add(1, String(format: "Tracking limited %.0f%% of the time", (1 - r.trackingNormal) * 100), 10)
+        }
+        if reloc > 0 {
+            add(1, String(format: "Not matched to the project's room for %.0f%% of the take: it's saved in its own position (place it on the PC)",
+                          Double(reloc) / n * 100), 5)
         }
         if r.depthFraction < 0.5 { add(2, String(format: "LiDAR depth on only %.0f%% of frames", r.depthFraction * 100), 25) }
         if r.tooFastFraction > 0.15 { add(2, String(format: "Moving too fast %.0f%% of the time: expect blur", r.tooFastFraction * 100), 20) }

@@ -312,7 +312,49 @@ def by_time(vs, interval):
     return out
 
 
+TRACKED = ("normal", "limited:relocalizing")
+
+
+def track_segments(items, track, t):
+    """Tracked items (normal, or relocalizing: ARKit tracks fine while it looks for the project's saved room)
+    split where the state switches between relocalizing and normal: each switch is a jump of the world frame.
+    Returns lists of items in time order."""
+    segs, cur, state = [], [], None
+    for it in sorted((x for x in items if track(x) in TRACKED), key=t):
+        st = track(it) == "limited:relocalizing"
+        if state is not None and st != state:
+            segs.append(cur)
+            cur = []
+        cur.append(it)
+        state = st
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def consistent_tracking(views):
+    """Marks posed views usable ("normal") when they lie in the largest consistently-tracked stretch; views
+    outside it get track "limited:other-frame" (their poses are in a different ARKit world frame)."""
+    posed = [v for v in views if v.c2w is not None]
+    segs = track_segments(posed, lambda v: v.track, lambda v: v.t)
+    if not segs:
+        return
+    keep = {id(v) for v in max(segs, key=len)}
+    moved = 0
+    for v in posed:
+        if v.track in TRACKED:
+            if id(v) in keep:
+                v.track = "normal"
+            else:
+                v.track = "limited:other-frame"
+                moved += 1
+    if len(segs) > 1:
+        log(f"tracking: {len(segs)} stretches in different ARKit world frames (relocalization); using the largest, "
+            f"dropping {moved} views")
+
+
 def select(meta, views, out, args):
+    consistent_tracking(views)
     ok = lambda v: v.track == "normal" and v.speed[0] < args.max_ang_speed
     photos = [v for v in views if v.vidx is None and v.track == "normal"]
     videos = {}
