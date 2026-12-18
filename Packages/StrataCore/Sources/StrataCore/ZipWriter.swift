@@ -47,12 +47,17 @@ public final class ZipWriter {
         try emit(h)
         var crc = CRC32()
         var size: UInt64 = 0
-        while let chunk = try next() {
-            if chunk.isEmpty { continue }
+        // One autorelease pool per chunk: on Apple platforms FileHandle reads come back autoreleased,
+        // and a whole archive streams inside one dispatch block, so without this every chunk stays
+        // alive until the transfer ends (a 6 GB project got the app jetsam-killed near 3 GB).
+        while try drainingPool({ () throws -> Bool in
+            guard let chunk = try next() else { return false }
+            if chunk.isEmpty { return true }
             crc.update(chunk)
             size += UInt64(chunk.count)
             try emit(chunk)
-        }
+            return true
+        }) {}
         var desc = Data()
         desc.appendLE(UInt32(0x08074b50))
         desc.appendLE(crc.value)
@@ -134,6 +139,16 @@ public final class ZipWriter {
         let date: Int = (year << 9) | (month << 5) | day
         return (UInt16(truncatingIfNeeded: time), UInt16(truncatingIfNeeded: date))
     }
+}
+
+/// Runs `body` in an autorelease pool where one exists (Apple platforms); plain call on Linux.
+@inline(__always)
+func drainingPool<T>(_ body: () throws -> T) rethrows -> T {
+    #if canImport(ObjectiveC)
+    return try autoreleasepool(invoking: body)
+    #else
+    return try body()
+    #endif
 }
 
 /// CRC-32 (IEEE), slicing-by-8.
