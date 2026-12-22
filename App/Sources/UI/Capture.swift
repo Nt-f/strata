@@ -62,12 +62,14 @@ enum CaptureTarget: Identifiable {
     case ar(ProjectItem?, AssetKind?)        // nil kind = quick scan (AR + LiDAR stream)
     case pro(ProjectItem?)
     case rig(ProjectItem?)
+    case osmo(ProjectItem?)                  // DJI Osmo 360 over Bluetooth, phone tracks the position
 
     var id: String {
         switch self {
         case .ar(let p, let k): return "ar-\(p?.url.lastPathComponent ?? "-")-\(k?.rawValue ?? "quick")"
         case .pro(let p): return "pro-\(p?.url.lastPathComponent ?? "-")"
         case .rig(let p): return "rig-\(p?.url.lastPathComponent ?? "-")"
+        case .osmo(let p): return "osmo-\(p?.url.lastPathComponent ?? "-")"
         }
     }
 
@@ -96,6 +98,12 @@ struct CaptureScreen: View {
                 case .ar(let p, let k):
                     if ARWorldTrackingConfiguration.isSupported {
                         ARCaptureScreen(project: p, kind: k, onClose: { dismiss() }, onDetailedScan: { f, n in detailed = (f, n) })
+                    } else {
+                        closeable { Unsupported(text: "This device can't do AR tracking.") }
+                    }
+                case .osmo(let p):
+                    if ARWorldTrackingConfiguration.isSupported {
+                        ARCaptureScreen(project: p, kind: .photos, osmo: true, onClose: { dismiss() }, onDetailedScan: { _, _ in })
                     } else {
                         closeable { Unsupported(text: "This device can't do AR tracking.") }
                     }

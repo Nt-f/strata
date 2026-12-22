@@ -36,6 +36,7 @@ stream/features.bin     ARKit's raw feature points per frame, with persistent tr
 stills/000000.jpg …     full-resolution stills (.jpg / .heic / .dng)
 stills/stills.jsonl     per-still metadata
 stills/depth.bin        depth captured with each still (record i = still index)
+osmo/shots.jsonl        one line per DJI Osmo 360 photo taken by remote (see "Osmo 360")
 rig/                    multi-camera experiment (see "Rig mode")
 pro/                    Pro Camera mode (no ARKit; see below)
 room/room.usdz          RoomPlan parametric model (if RoomPlan was on)
@@ -147,6 +148,24 @@ rig/calibration.json                    per-camera intrinsics + extrinsics from 
 
 Poses are solved on the PC (COLMAP rig: both cameras share one frame pose);
 metric scale comes from the LiDAR depth.
+
+### Osmo 360 (osmo/)
+
+The phone presses the shutter of a DJI Osmo 360 over Bluetooth while ARKit tracks the phone. The
+360° photos themselves stay on the camera's card. `osmo/shots.jsonl`, one line per shutter press:
+
+```json
+{"i":0,"t":81234.5678,"time":"2026-12-22T17:04:05.123Z","pose":[16 floats],"track":"normal",
+ "trigger":"still","mounted":true,"mode":63,"done":81238.9,"result":"confirmed"}
+```
+
+* `pose` — the **phone's** camera pose at the press (absent if tracking wasn't normal). With
+  `mounted` true the phone rode on the camera's pole, so camera = pose · one unknown fixed offset.
+* `time` — wall clock (UTC) at the press, for matching with the camera's files (check its clock).
+* `trigger` — `still` | `interval` | `button`; `mode` — the camera's DJI mode number (63 = 360° photo).
+* `result` — `confirmed` (camera status showed it) | `accepted` (press acknowledged only) |
+  `failed` | `unfinished` (session ended first).
+* `stills/` holds a phone photo with depth from about the same moment (`source` = `osmo`).
 
 ### Pro Camera mode (pro/)
 

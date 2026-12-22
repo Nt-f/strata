@@ -33,6 +33,8 @@ final class ARCaptureModel: ObservableObject {
     /// What the user typed as the name (objects, materials). Empty = automatic ("Object 3").
     @Published var typedName = ""
     let anchorName: String?
+    /// Set when this screen drives a DJI Osmo 360 (kind is then `.photos`).
+    let osmo: OsmoSession?
 
     var profile: ARProfile {
         switch kind {
@@ -50,9 +52,10 @@ final class ARCaptureModel: ObservableObject {
     /// Modes that show the coverage dots and the "not covered yet" arrow.
     var showsCoverage: Bool { settings.coverageOverlay && (kind == nil || kind == .room) }
 
-    init(project: ProjectItem?, kind: AssetKind?) {
+    init(project: ProjectItem?, kind: AssetKind?, osmo: Bool = false) {
         self.project = project
         self.kind = kind
+        self.osmo = osmo ? OsmoSession(rec: rec) : nil
         namer = TakeNamer(project: project, kind: kind)
         var anchorMap: ARWorldMap?
         if let project, let kind, kind.isPosed, let a = ProjectStore.shared.anchorMap(for: project) {
@@ -66,6 +69,7 @@ final class ARCaptureModel: ObservableObject {
         rec.profile = profile
         rec.settings = settings
         rec.anchorMap = anchorMap
+        if osmo { namer.setStem("Osmo") }
         if kind == .fixture { namer.setStem(fixture.category.capitalized) }
         if kind == .object {
             // show the LiDAR mesh so you can see what's been covered around the object
@@ -86,6 +90,7 @@ final class ARCaptureModel: ObservableObject {
             default: break
             }
         }
+        rec.onStarted = { [weak self] folder in self?.osmo?.begin(folder: folder) }
         rec.onFinished = { [weak self] folder in self?.finished(folder) }
         rec.onRoomUpdate = { [weak overlay] room in overlay?.update(room) }
         let m = markers
@@ -101,8 +106,12 @@ final class ARCaptureModel: ObservableObject {
         rec.startPreview()
     }
 
-    func appear() { namer.install() }
-    func disappear() { namer.uninstall() }
+    func appear() { namer.install(); osmo?.remote.open() }
+    func disappear() {
+        osmo?.end()
+        osmo?.remote.close()
+        namer.uninstall()
+    }
 
     /// Twice a second: live box fit, material angle guide, classified mesh.
     func tick() {
@@ -271,6 +280,7 @@ final class ARCaptureModel: ObservableObject {
         guard rec.state == .recording else { return }
         if kind == .material { material.freeze() }
         if kind == .fixture { fixture.freeze() }
+        osmo?.end()
         rec.stop()
     }
 
@@ -322,8 +332,8 @@ struct ARCaptureScreen: View {
     let onClose: () -> Void
     let onDetailedScan: (URL, String) -> Void
 
-    init(project: ProjectItem?, kind: AssetKind?, onClose: @escaping () -> Void, onDetailedScan: @escaping (URL, String) -> Void) {
-        _m = StateObject(wrappedValue: ARCaptureModel(project: project, kind: kind))
+    init(project: ProjectItem?, kind: AssetKind?, osmo: Bool = false, onClose: @escaping () -> Void, onDetailedScan: @escaping (URL, String) -> Void) {
+        _m = StateObject(wrappedValue: ARCaptureModel(project: project, kind: kind, osmo: osmo))
         self.onClose = onClose
         self.onDetailedScan = onDetailedScan
     }
@@ -396,7 +406,7 @@ struct ARCaptureContent: View {
             .padding(.bottom, 8)
         }
         .onReceive(tick) { _ in m.tick() }
-        .sheet(isPresented: $help) { HelpSheet(kind: kind) }
+        .sheet(isPresented: $help) { HelpSheet(kind: kind, osmo: m.osmo != nil) }
         .alert("Other fixture", isPresented: $otherCategory) {
             TextField("e.g. doorbell", text: $otherText)
             Button("Use") {
@@ -412,6 +422,7 @@ struct ARCaptureContent: View {
 
     private var title: String {
         guard let kind else { return "Quick scan" }
+        if m.osmo != nil { return "Osmo 360" }
         switch kind {
         case .room: return "Room scan"
         case .object: return "Object scan"
@@ -446,7 +457,7 @@ struct ARCaptureContent: View {
         if rec.state == .finishing { return nil }
         if !h.trackingOK && h.tracking != "—" && rec.reloc != .relocalizing { return (Self.trackingWords(h.tracking), false) }
         if recording && !h.depthLive { return ("LiDAR depth isn't arriving", true) }
-        if h.tooFast { return ("Too fast: slow down", true) }
+        if h.tooFast && m.osmo == nil { return ("Too fast: slow down", true) }
         if h.hot { return ("Phone is getting hot", false) }
         if h.lowLight { return ("Low light: add light if you can", false) }
         return nil
@@ -503,7 +514,13 @@ struct ARCaptureContent: View {
             case .object: objectPanel
             case .fixture: fixturePanel
             case .material: materialPanel
-            case .photos: photosPanel
+            case .photos:
+                if let o = m.osmo {
+                    OsmoPanel(osmo: o, remote: o.remote, recording: recording, canStart: !startBlocked,
+                              onStart: { m.start() }, onSave: { m.save() })
+                } else {
+                    photosPanel
+                }
             default: quickPanel
             }
         }

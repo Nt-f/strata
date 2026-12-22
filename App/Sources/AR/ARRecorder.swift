@@ -92,6 +92,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     var anchorMap: ARWorldMap?
     /// Called on the recorder queue just before the final capture.json is written (write extra files here).
     var onWillFinish: ((URL, ARFrame?) -> Void)?
+    /// Called on the main thread when a recording starts, with its folder.
+    var onStarted: ((URL) -> Void)?
     /// Called on the main thread when a recording is sealed.
     var onFinished: ((URL) -> Void)?
     /// Live RoomPlan model while recording with RoomPlan (main thread).
@@ -314,7 +316,7 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         } else if s.roomPlan {
             q.async { self.waitForRoom = false; self.log?.write("RoomPlan not supported on this device") }
         }
-        DispatchQueue.main.async { self.state = .recording }
+        DispatchQueue.main.async { self.state = .recording; self.onStarted?(folder) }
     }
 
     private func roomStarted() {
@@ -461,8 +463,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Manual still (shutter button).
-    func takeStill() {
-        q.async { if self.recording { self.captureStill(source: "manual") } }
+    func takeStill(source: String = "manual") {
+        q.async { if self.recording { self.captureStill(source: source) } }
     }
 
     private func lockCamera(_ exposure: Bool, _ wb: Bool) {
@@ -680,7 +682,8 @@ final class ARRecorder: NSObject, ObservableObject, ARSessionDelegate {
         guard accepted else { log?.write("still skipped: encoder busy"); return }
         stillIndex += 1
         if let depth { stillDepth?.write(index: i, t: t, frame: depth) }
-        if settings.haptics { DispatchQueue.main.async { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5) } }
+        // no buzz for an Osmo shot: the phone may be on the camera's pole, mid-exposure
+        if settings.haptics, source != "osmo" { DispatchQueue.main.async { UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.5) } }
     }
 
     // MARK: coverage

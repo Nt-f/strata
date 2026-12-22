@@ -5,6 +5,7 @@ import SwiftUI
 /// this mode actually shows.
 struct HelpSheet: View {
     let kind: AssetKind?
+    var osmo = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -31,11 +32,11 @@ struct HelpSheet: View {
                     row("square.grid.3x3", .white, "Show the LiDAR mesh (coloured by what ARKit thinks it is: walls blue, floor brown, furniture yellow)")
                     if kind == .room { row("eye", .white, "Hide or show the room outlines") }
                 }
-                if let k = kind {
+                if let k = kind, !osmo {
                     Section("What is this for?") { Text(k.explanation) }
                 }
             }
-            .navigationTitle(kind?.label ?? "Quick scan")
+            .navigationTitle(osmo ? "Osmo 360" : kind?.label ?? "Quick scan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
@@ -52,6 +53,14 @@ struct HelpSheet: View {
     }
 
     private var steps: [String] {
+        if osmo {
+            return ["Switch the camera on, connect it here and accept the code on its screen (first time only).",
+                    "On the camera, choose 360° photo at 120 MP and lock exposure and white balance.",
+                    "Best: clamp the phone to the same pole, so its position is saved with every 360° photo.",
+                    "When still: put the pole down, step out of view, and wait for the voice. Then move it about half a metre.",
+                    "Interval shoots on a timer. The white button always works.",
+                    "The 360° photos stay on the camera's card. Copy them to the PC together with this session."]
+        }
         switch kind {
         case .room:
             return ["Stand near a wall with the phone upright at chest height.",

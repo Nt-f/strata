@@ -37,6 +37,7 @@ struct ProjectsScreen: View {
                     quickRow("Quick scan", "Video + LiDAR + automatic photos", "viewfinder") { capture = .ar(nil, nil) }
                     quickRow("Pro photos", "48 MP / ProRAW, any lens", "camera") { capture = .pro(nil) }
                     quickRow("Dual-camera video", "1× and 0.5× at once (experimental)", "camera.aperture") { capture = .rig(nil) }
+                    quickRow("Osmo 360", "Control a DJI Osmo 360 by Bluetooth (experimental)", "pano") { capture = .osmo(nil) }
                 } header: {
                     Text("Quick capture")
                 } footer: {
@@ -159,6 +160,13 @@ struct ProjectScreen: View {
                         if list.isEmpty { Text(kind.explanation) }
                     }
                 }
+            }
+            Section {
+                Button { capture = .osmo(project) } label: { Label("Take Osmo 360 photos", systemImage: "pano") }
+            } header: {
+                Text("360° camera")
+            } footer: {
+                Text("Experimental. Controls a DJI Osmo 360 over Bluetooth and saves where the phone was for each photo. The 360° photos stay on the camera; these sessions are listed under Placement photos.")
             }
             Section {
                 ForEach(assets(.reference) + assets(.rig), id: \.id) { a in assetLink(a) }

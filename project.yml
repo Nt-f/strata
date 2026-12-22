@@ -47,6 +47,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Strata records the camera, LiDAR depth and motion to build 3D Gaussian-splat and room captures.
+        NSBluetoothAlwaysUsageDescription: Strata connects to a DJI Osmo 360 camera over Bluetooth to take its photos for you.
         NSMotionUsageDescription: Strata logs device motion with each photo so poses can be solved later.
         NSLocalNetworkUsageDescription: Strata serves your captures to your computer over Wi-Fi when you turn on Wi-Fi transfer.
         NSBonjourServices: [_strata._tcp]
